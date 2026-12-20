@@ -21,7 +21,7 @@ static inline void print_binding(FILE *out, const wff_node *n) {
 static inline int print_precedence(const wff_node *n) {
     int prec = wff_precedence(n->kind);
     if (prec) return prec;
-    if (wff_is_binder(n->kind)) return n->dotted ? 0 : WFF_PREC_PREFIX;
+    if (wff_is_binder(n->kind)) return 0;
     if (n->kind == WFF_NOT) return WFF_PREC_PREFIX;
     if (n->kind == WFF_SUBST) return WFF_PREC_SUBST;
     return WFF_PREC_ATOM;
@@ -47,14 +47,11 @@ static inline void print_expr(FILE *out, const wff_node *n, int min) {
         fputs(wff_spelling(n->kind), out);
         print_binding(out, n);
         while (n->kind != WFF_EPSILON && n->text && n->left->kind == n->kind &&
-               n->left->text && n->dotted == n->left->dotted &&
-               (n->dotted || n->left->type_node)) {
+               n->left->text) {
             n = n->left; fputc(' ', out); print_binding(out, n);
         }
-        fputs(n->dotted ? ". " : " ", out);
-        if (!n->dotted && !n->text) {
-            fputc('(', out); print_expr(out, n->left, 0); fputc(')', out);
-        } else print_expr(out, n->left, n->dotted ? 0 : WFF_PREC_PREFIX);
+        fputs(". ", out);
+        print_expr(out, n->left, 0);
         break;
     case WFF_NOT:
         fputs(wff_spelling(n->kind), out); print_expr(out, n->left, WFF_PREC_PREFIX); break;

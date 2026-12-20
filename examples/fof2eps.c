@@ -23,7 +23,7 @@ static int same_name(const wff_node *a, const wff_node *b) {
     return a->text && b->text && a->len == b->len && !memcmp(a->text, b->text, a->len);
 }
 static int index_value(const wff_node *n, size_t *value) {
-    size_t i = n->text[0] == '#', v = 0;
+    size_t i = 0, v = 0;
     for (; i < n->len; ++i) {
         unsigned d = (unsigned)(n->text[i] - '0');
         if (v > (SIZE_MAX - d) / 10) return 0;

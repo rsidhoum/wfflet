@@ -29,7 +29,6 @@ static inline int wff_same_text(const wff_node *a, const wff_node *b) {
 static inline int wff_index_value(const wff_node *n, size_t *value) {
     size_t i = 0, v = 0;
     if (!n->text || !n->len) return 0;
-    if (n->text[0] == '#') ++i;
     if (i == n->len) return 0;
     for (; i < n->len; ++i) {
         unsigned d = (unsigned)(n->text[i] - '0');
@@ -122,7 +121,7 @@ static inline wff_node *wff_eval_ref(wff_eval *e, const wff_node *n, const wff_n
         char buf[64];
         size_t len;
         if (i > SIZE_MAX - shift) return wff_eval_fail(e, WFF_EVAL_INVALID);
-        len = (size_t)snprintf(buf, sizeof buf, "%s%zu", n->text[0] == '#' ? "#" : "", i + shift);
+        len = (size_t)snprintf(buf, sizeof buf, "%zu", i + shift);
         if (!wff_eval_text(e, r, buf, len)) return NULL;
     }
     return r;

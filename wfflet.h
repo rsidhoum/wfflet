@@ -1,7 +1,7 @@
 /*
 MIT License
 
-Copyright (c) 2026 Romain Sidhoum
+Copyright (c) 2026 Wfflet contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -37,16 +37,16 @@ typedef enum {
     WFF_LBRACKET, WFF_RBRACKET, WFF_ASSIGN, WFF_SLASH, WFF_KIND_COUNT
 } wff_kind;
 
-/* text/len: names, indices and optional binder names (borrowed input slices).
+/* text/len: names, canonical decimal indices and optional binder names
+   (borrowed input slices).
    left/right: binary operands; unary and binder bodies are in left.
    CALL.left is the function head, CALL.right the argument list.
    SUBST.left is the expression, SUBST.right the list of BINDING nodes
    (left target, right replacement). SEQUENT.left/right are formula lists.
    Lists use next. start/end are half-open source byte offsets.
-   type_node is an optional type AST; dotted distinguishes greedy binders. */
+   type_node is an optional type AST. Grouping and binder dots are syntax only. */
 typedef struct wff_node {
     wff_kind kind;
-    int dotted;
     const char *text;
     size_t len, start, end;
     struct wff_node *left, *right, *next, *type_node;
@@ -186,7 +186,13 @@ static inline wff_node *wff_new(wff_parser *p, wff_kind k) {
 static inline wff_node *wff_leaf(wff_parser *p) {
     wff_node *n = wff_new(p, p->t.kind);
     if (n) {
-        n->text = p->t.text; n->len = p->t.len; wff_lex(p);
+        n->text = p->t.text; n->len = p->t.len;
+        if (n->kind == WFF_INDEX) {
+            /* Canonical borrowed decimal slice, without '#' or leading zeros. */
+            if (*n->text == '#') { ++n->text; --n->len; }
+            while (n->len > 1 && *n->text == '0') { ++n->text; --n->len; }
+        }
+        wff_lex(p);
     }
     return n;
 }
@@ -223,16 +229,16 @@ static inline int wff_binding(wff_parser *p, wff_node *n) {
     }
     return !wff_take(p, WFF_COLON) || wff_read_type(p, n ? &n->type_node : NULL);
 }
-/* Negation and binders share the same prefix precedence and dot rule. */
+/* Negation and dotless binders share prefix precedence. Dots only affect parsing. */
 static inline wff_node *wff_bound(wff_parser *p) {
     wff_node *n = wff_new(p, p->t.kind), *b = n;
+    int dotted = 0;
     if (!n) return NULL;
     wff_lex(p);
     if (n->kind != WFF_NOT) {
         if (!wff_binding(p, b)) return NULL;
         if (b->text && n->kind != WFF_EPSILON) {
             wff_parser look = *p;
-            int dotted;
             while (look.t.kind == WFF_NAME && wff_binding(&look, NULL)) {}
             dotted = look.t.kind == WFF_DOT;
             /* Without a dot, only explicitly typed additional names
@@ -242,21 +248,20 @@ static inline wff_node *wff_bound(wff_parser *p) {
                     look = *p; wff_lex(&look);
                     if (look.t.kind != WFF_COLON) break;
                 }
-                b->dotted = dotted;
                 if (!(b->left = wff_new(p, n->kind))) return NULL;
                 b = b->left;
                 if (!wff_binding(p, b)) return NULL;
             }
         }
-        b->dotted = wff_take(p, WFF_DOT);
-        if (n->kind == WFF_LAMBDA && !b->dotted) return wff_fail(p, WFF_ERR_EXPECTED, WFF_DOT);
+        dotted = wff_take(p, WFF_DOT);
+        if (n->kind == WFF_LAMBDA && !dotted) return wff_fail(p, WFF_ERR_EXPECTED, WFF_DOT);
         /* A dotless anonymous binder needs a parenthesized body or another
            binder; an identifier always starts a named binder. */
-        if (!b->text && !b->dotted && p->t.kind != WFF_LPAR &&
+        if (!b->text && !dotted && p->t.kind != WFF_LPAR &&
             p->t.kind != WFF_FORALL && p->t.kind != WFF_EXISTS &&
             p->t.kind != WFF_EPSILON) return wff_fail(p, WFF_ERR_EXPECTED, WFF_DOT);
     }
-    if (!(b->left = wff_expr(p, b->dotted ? 0 : WFF_PREC_PREFIX))) return NULL;
+    if (!(b->left = wff_expr(p, dotted ? 0 : WFF_PREC_PREFIX))) return NULL;
     for (wff_node *a = n; ; a = a->left) {
         a->end = b->left->end;
         if (a == b) break;
@@ -296,10 +301,12 @@ static inline wff_node *wff_atom(wff_parser *p, int spaced_call) {
         n->start = (size_t)(t.text - p->input); n->end = p->last;
     } else if (!(n = wff_leaf(p))) return NULL;
     while (p->t.kind == WFF_LPAR && (spaced_call || !p->t.spaced)) {
-        if (!(n = wff_call(p, n))) return NULL;
         wff_lex(p); spaced_call = 0;
-        if (!wff_take(p, WFF_RPAR) &&
-            (!wff_list(p, wff_arg_tail(n)) || !wff_expect(p, WFF_RPAR))) return NULL;
+        /* Empty application is the head itself: c() and c are identical. */
+        if (!wff_take(p, WFF_RPAR)) {
+            if (!(n = wff_call(p, n)) || !wff_list(p, wff_arg_tail(n)) ||
+                !wff_expect(p, WFF_RPAR)) return NULL;
+        }
         n->end = p->last;
     }
     return n;
@@ -322,11 +329,12 @@ static inline wff_kind wff_delimiter(wff_parser p, int stop_comma) {
 }
 static inline wff_node *wff_postfix(wff_parser *p, wff_node *n) {
     while (p->t.kind == WFF_LBRACKET) {
-        wff_node *s = wff_new(p, WFF_SUBST), **entry, *b, *first;
-        if (!s) return NULL;
-        s->left = n; s->start = n->start; n = s; entry = &s->right;
+        wff_node *s, **entry, *b, *first;
         wff_lex(p);
-        if (wff_take(p, WFF_RBRACKET)) { s->end = p->last; continue; }
+        /* Empty substitution has no entries and needs no node. */
+        if (wff_take(p, WFF_RBRACKET)) { n->end = p->last; continue; }
+        if (!(s = wff_new(p, WFF_SUBST))) return NULL;
+        s->left = n; s->start = n->start; n = s; entry = &s->right;
         do {
             wff_kind delim = wff_delimiter(*p, 1);
             if (!(b = wff_new(p, WFF_BINDING))) return NULL;

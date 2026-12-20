@@ -67,7 +67,6 @@ Each `wff_node` has the following fields:
 | `left, right` | Children |
 | `next` | Next node in a list |
 | `type_node` | Optional type AST (names and arrows) |
-| `dotted` | Greedy binder flag |
 | `start, end` | Half-open source byte range |
 
 | Node | `left` | `right` |

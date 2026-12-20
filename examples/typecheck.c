@@ -110,7 +110,7 @@ static const scope *lookup(const scope *e, const wff_node *n) {
     return e;
 }
 static const scope *lookup_index(const scope *e, const wff_node *n) {
-    size_t i = n->text[0] == '#', index = 0;
+    size_t i = 0, index = 0;
     for (; i < n->len; ++i) {
         unsigned d = (unsigned)(n->text[i] - '0');
         if (index > (SIZE_MAX - d) / 10) return NULL;
