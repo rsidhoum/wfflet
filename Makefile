@@ -1,13 +1,9 @@
-CFLAGS = -std=c99 -Wall -Wextra -pedantic
-EXAMPLES = uniconv fof2eps typecheck subst lambda
-BIN = $(addprefix examples/,$(EXAMPLES))
+CFLAGS = -std=c99 -Wall -Wextra -pedantic -O2 -I.
 
-.PHONY: all clean
-all: $(BIN)
+.PHONY: all examples clean
+all: examples
 
-examples/%: examples/%.c wfflet.h examples/io.h examples/print.h examples/subst.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
+examples: examples/dimacs examples/parse examples/prefix
 
 clean:
-	rm -f $(BIN)
-
+	rm -f examples/dimacs examples/parse examples/prefix

@@ -30,7 +30,7 @@ int main(void) {
 
 Compile and run with:
 
-```bash
+```sh
 gcc demo.c -std=c99 -o demo && ./demo
 ```
 
@@ -173,13 +173,17 @@ For anonymous dotless binders, use a parenthesized body or another quantifier/ep
 
 ## Examples
 
-Run `make` to build the five examples:
+Run `make` to build the examples:
 
-- `uniconv`: canonical Unicode printing
-- `fof2eps`: epsilon translation
-- `typecheck`: type checking and inference
-- `subst`: substitution evaluation
-- `lambda`: untyped lambda-calculus reduction
+- `parse`: parse a formula and traverse its AST.
+- `prefix`: parse a formula embedded in a larger input.
+- `dimacs`: encode formulas and sequents into DIMACS CNF.
+
+```sh
+./examples/parse 'forall x. P x'
+./examples/prefix 'P x -> Q x # comment'
+./examples/dimacs 'A, A -> B |- B' | cadical
+```
 
 ## Hacking
 
