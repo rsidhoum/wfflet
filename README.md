@@ -1,6 +1,6 @@
 # Wfflet
 
-A header-only, C99, allocation-free libraries for manipulating logical formulas and proofs.
+A collection of header-only, allocation-free, C99 libraries for manipulating logical formulas and proofs.
 
 | Header | Description |
 |---|---|
@@ -8,7 +8,7 @@ A header-only, C99, allocation-free libraries for manipulating logical formulas 
 | `wffprint.h` | Unicode, LaTeX and Typst rendering |
 | `wffdimacs.h` | Propositional CNF encoding and DIMACS export |
 | `tptp.h` | TPTP/TSTP parser (CNF, FOF, TFF, THF) |
-| `wffproof.h` | EPIC proof format parser |
+| `wffproof.h` | Wffproof format parser |
 
 Supports mixed ASCII/Unicode notation, epsilon terms, lambda abstractions, De Bruijn indices, higher-order applications, type annotations, substitutions and arithmetic.
 
@@ -60,47 +60,6 @@ Returns the root of the AST or NULL on failure.
 The input and the arena must remain valid while the AST is in use.
 Text slices are not null-terminated.
 
-## Additional APIs
-
-### Printing (`wffprint.h`)
-
-```c
-void wff_print(FILE *out, const wff_node *n);
-void wff_print_latex(FILE *out, const wff_node *n);
-void wff_print_typst(FILE *out, const wff_node *n);
-```
-
-Render an AST without normalization or a trailing newline.
-LaTeX and Typst output contains math-mode source.
-
-### DIMACS (`wffdimacs.h`)
-
-- `wff_cnf_requirements`: compute required storage capacities.
-- `wff_cnf_encode`: encode formulas into caller-owned CNF storage.
-- `wff_dimacs_write`: serialize the CNF to DIMACS.
-
-Uses Tseitin encoding. Non-propositional expressions are treated as opaque atoms.
-A sequent is encoded as its counterexample: the sequent is valid iff the resulting CNF is unsatisfiable.
-
-See [examples/dimacs.c](examples/dimacs.c).
-
-### TPTP/TSTP (`tptp.h`)
-
-- `tptp_parse`: parse an unannotated formula, term or type.
-- `tptp_read`: read an annotated record or include directive.
-
-Supports CNF, FOF, TFF and THF syntax, including TSTP annotations.
-Does not expand includes or perform semantic validation.
-
-### Proof format (`wffproof.h`)
-
-- `wffproof_read`: read a definition or proof step.
-- `wffproof_expr`: parse a formula from a record.
-- `wffproof_arguments`: parse rule arguments.
-- `wffproof_strip_comments`: remove `%` comments in place.
-
-See the individual headers for detailed API documentation.
-
 ### AST
 
 Each `wff_node` has the following fields:
@@ -108,7 +67,7 @@ Each `wff_node` has the following fields:
 | Field | Description |
 |---|---|
 | `kind` | `wff_kind` |
-| `text, len` | Borrowed identifier/index/binder-name slice |
+| `text, len` | Borrowed identifier/number/index/binder-name slice |
 | `left, right` | Children |
 | `next` | Next node in a list |
 | `type_node` | Optional type AST (names and arrows) |
@@ -117,7 +76,7 @@ Each `wff_node` has the following fields:
 | Node | `left` | `right` |
 |---|---|---|
 | Binary operator | Operand | Operand |
-| Negation, binder | Body | — |
+| Unary operator, binder | Body | — |
 | Application | Function head | Argument list |
 | Substitution | Expression | Binding list |
 | Substitution binding | Target | Replacement |
@@ -147,6 +106,47 @@ int wff_precedence(wff_kind kind);       /* infix precedence, or 0 */
 int wff_right_assoc(wff_kind kind);      /* right-associative infix operator? */
 int wff_is_binder(wff_kind kind);
 ```
+
+## Additional APIs
+
+### Printing (`wffprint.h`)
+
+```c
+void wff_print(FILE *out, const wff_node *n);
+void wff_print_latex(FILE *out, const wff_node *n);
+void wff_print_typst(FILE *out, const wff_node *n);
+```
+
+Render an AST without normalization or a trailing newline.
+LaTeX and Typst renderers emit math-mode source without delimiters.
+
+### DIMACS (`wffdimacs.h`)
+
+- `wff_cnf_requirements`: compute required storage capacities.
+- `wff_cnf_encode`: encode formulas into caller-owned CNF storage.
+- `wff_dimacs_write`: serialize the CNF to DIMACS.
+
+Uses Tseitin encoding. Non-propositional expressions are treated as opaque atoms.
+A sequent is encoded as its counterexample: The sequent is propositionally valid iff the resulting CNF is unsatisfiable.
+
+See [examples/dimacs.c](examples/dimacs.c).
+
+### TPTP/TSTP (`tptp.h`)
+
+- `tptp_parse`: parse an unannotated formula, term or type.
+- `tptp_read`: read an annotated record or include directive.
+
+Supports CNF, FOF, TFF and THF syntax, including TSTP annotations.
+Does not expand includes or perform semantic validation.
+
+### Proof format (`wffproof.h`)
+
+- `wffproof_read`: read a definition or proof step.
+- `wffproof_expr`: parse a formula from a record.
+- `wffproof_arguments`: parse rule arguments.
+- `wffproof_strip_comments`: remove `%` comments in place.
+
+See the individual headers for detailed API documentation.
 
 ## Syntax
 
@@ -184,10 +184,11 @@ input        = formula | [list] "⊢" [list] ;
 list         = formula { "," formula } ;
 formula      = prefix { binary prefix } ;
 prefix       = "¬" formula
+             | "−" formula
              | ("∀" | "∃") declarations ["."] formula
              | application { "[" [bindings] "]" } ;
 application  = atom { "(" [list] ")" | whitespace atom } ;
-atom         = name | index | "(" formula ")"
+atom         = name | number | index | "(" formula ")"
              | "ε" declaration ["."] formula
              | "λ" declarations "." formula ;
 declaration  = [name] [":" type] ;
@@ -202,13 +203,13 @@ index        = "#" number ;
 binary       = "=" | "≠" | "<" | "≤" | ">" | "≥"
              | "+" | "−" | "×" | "÷" | "mod"
              | "∧" | "⊕" | "∨" | "→" | "↔" ;
-binary       = "=" | "∧" | "⊕" | "∨" | "→" | "↔" ;
 ```
 
 Precedence, strongest to weakest:
 
 ```text
-application > substitution > unary minus > ×/÷/mod > +/− =/≠/</≤/>/≥ > ¬/dotless binders > ∧ > ⊕ > ∨ > → > ↔
+application > substitution > unary minus > ×/÷/mod > +/−
+    > =/≠/</≤/>/≥ > ¬/dotless binders > ∧ > ⊕ > ∨ > → > ↔
 ```
 
 All binary operators are left-associative, except implication and type arrows.
@@ -248,7 +249,7 @@ echo 'forall x. P x -> Q x' | ./src/wfflet
 | `prop`, `unsat`, `dimacs` | Propositional reasoning and SAT export |
 | `type` | Type inference |
 | `tptp`, `from-tptp` | TPTP/TSTP processing |
-| `proof`, `check` | EPIC proof parsing and verification |
+| `proof`, `check` | Wffproof parsing and verification |
 | `proof-latex`, `proof-typst`, `proof-dot`, `bussproofs` | Proof rendering |
 
 ```sh
