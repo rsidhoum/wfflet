@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Copyright (c) 2026 Wfflet contributors
+ * Copyright (c) 2026 Romain Sidhoum
  */
 #ifndef TPTP_H
 #define TPTP_H
