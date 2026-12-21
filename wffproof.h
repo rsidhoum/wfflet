@@ -6,7 +6,7 @@
 
 #include "wfflet.h"
 
-/* EPIC/Wfflet proof syntax. No allocation, I/O or verification.
+/* Wfflet proof syntax. No allocation, I/O or verification.
    A record contains borrowed slices; formula and argument ASTs may be
    parsed separately into caller-owned Wfflet arenas. */
 typedef struct { const char *text; size_t len; } wffproof_slice;

@@ -1,7 +1,7 @@
 /*
 MIT License
 
-Copyright (c) 2026 Wfflet contributors
+Copyright (c) 2026
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -762,7 +762,7 @@ static void math_inline(FILE *out,C *n,wff_math_style style) {
     wff_math_inline(out,n,style,latex_wrap);
 }
 
-/* EPIC's Wfflet certificate format:
+/* Wfflet certificate format:
  * let NAME = term;
  * NUMBER: formula @ rule(arguments);
  * Percent comments (including SZS) are ignored. One refutation per file.
@@ -1378,16 +1378,16 @@ static const struct { const char *name,*description; command cmd; } commands[] =
     {"unsat", "F: propositional unsatisfiability", UNSAT},
     {"dimacs", "export formula or sequent counterexample as DIMACS CNF", DIMACS},
     {"type", "simply typed inference and signatures", TYPE},
-    {"check", "verify an EPIC Wfflet refutation (one per file)", CHECK},
-    {"proof", "parse and print EPIC proof syntax without verification", PROOF_PRINT},
+    {"check", "verify an Wfflet refutation (one per file)", CHECK},
+    {"proof", "parse and print Wffproof syntax", PROOF_PRINT},
     {"tptp", "parse and print TPTP/TSTP records (CNF/FOF/TFF/THF)", TPTP_PRINT},
     {"from-tptp", "convert representable TPTP formulas to Wfflet", FROM_TPTP},
     {"latex", "render formula as LaTeX math source", LATEX},
     {"typst", "render formula as Typst math source", TYPST},
-    {"bussproofs", "render verified EPIC proof as a LaTeX proof tree", BUSS},
-    {"proof-latex", "render verified EPIC proof as a LaTeX table", PRINT_PROOF_LATEX},
-    {"proof-typst", "render verified EPIC proof as a Typst table", PRINT_PROOF_TYPST},
-    {"proof-dot", "render verified EPIC proof as a Graphviz DAG", PRINT_PROOF_DOT},
+    {"bussproofs", "render verified a proof as a LaTeX proof tree", BUSS},
+    {"proof-latex", "render verified a proof as a LaTeX table", PRINT_PROOF_LATEX},
+    {"proof-typst", "render verified a proof as a Typst table", PRINT_PROOF_TYPST},
+    {"proof-dot", "render verified a proof as a Graphviz DAG", PRINT_PROOF_DOT},
 };
 static void help(void) {
     puts("Usage: wff [command] [file ...]\n"
