@@ -23,6 +23,7 @@ static inline int print_precedence(const wff_node *n) {
     if (prec) return prec;
     if (wff_is_binder(n->kind)) return 0;
     if (n->kind == WFF_NOT) return WFF_PREC_PREFIX;
+    if (n->kind == WFF_NEG) return WFF_PREC_NEG;
     if (n->kind == WFF_SUBST) return WFF_PREC_SUBST;
     return WFF_PREC_ATOM;
 }
@@ -38,7 +39,10 @@ static inline void print_expr(FILE *out, const wff_node *n, int min) {
     int k = n->kind, prec = print_precedence(n), parens = prec < min;
     if (parens) fputc('(', out);
     switch (k) {
-    case WFF_NAME: case WFF_INDEX:
+    case WFF_INDEX:
+        fputc('#', out);
+        /* fall through */
+    case WFF_NAME: case WFF_NUMBER:
         fwrite(n->text, 1, n->len, out); break;
     case WFF_CALL:
         print_expr(out, n->left, WFF_PREC_ATOM);
@@ -53,8 +57,8 @@ static inline void print_expr(FILE *out, const wff_node *n, int min) {
         fputs(". ", out);
         print_expr(out, n->left, 0);
         break;
-    case WFF_NOT:
-        fputs(wff_spelling(n->kind), out); print_expr(out, n->left, WFF_PREC_PREFIX); break;
+    case WFF_NOT: case WFF_NEG:
+        fputs(wff_spelling(n->kind), out); print_expr(out, n->left, prec); break;
     case WFF_SEQUENT:
         print_list(out, n->left);
         if (n->left) fputc(' ', out);

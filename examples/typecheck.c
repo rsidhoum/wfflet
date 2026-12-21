@@ -141,7 +141,17 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
     const scope *v;
     const wff_node *a;
     ty *t, *u, *result;
+    if (!n) return fail(c, "missing operand", NULL);
     switch (n->kind) {
+    case WFF_NUMBER: case WFF_NEG:
+    case WFF_ADD: case WFF_SUB: case WFF_MUL: case WFF_DIV: case WFF_MOD:
+    case WFF_LT: case WFF_LE: case WFF_GT: case WFF_GE:
+        if (!(t = fresh(c, NULL, 0))) return NULL;
+        if (n->kind != WFF_NUMBER && !unify(c, infer(c, n->left, e), t)) return NULL;
+        if (n->kind != WFF_NUMBER && n->kind != WFF_NEG &&
+            !unify(c, infer(c, n->right, e), t)) return NULL;
+        return n->kind == WFF_LT || n->kind == WFF_LE ||
+               n->kind == WFF_GT || n->kind == WFF_GE ? c->formula : t;
     case WFF_INDEX:
         v = lookup_index(e, n);
         return v ? v->type : fail(c, "unbound De Bruijn index", n);
@@ -179,13 +189,15 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
         return t;
     case WFF_NOT:
         return unify(c, infer(c, n->left, e), c->formula) ? c->formula : NULL;
-    case WFF_EQ:
+    case WFF_EQ: case WFF_NE:
         if (!(t = infer(c, n->left, e)) || !(u = infer(c, n->right, e))) return NULL;
         return unify(c, t, u) ? c->formula : NULL;
-    default: /* Logical connectives share the inferred formula sort. */
+    case WFF_AND: case WFF_OR: case WFF_XOR: case WFF_IMPL: case WFF_IFF:
         if (!unify(c, infer(c, n->left, e), c->formula) ||
             !unify(c, infer(c, n->right, e), c->formula)) return NULL;
         return c->formula;
+    default:
+        return fail(c, "unsupported expression", n);
     }
 }
 

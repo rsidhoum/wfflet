@@ -96,6 +96,8 @@ static void emit(const context *c, const wff_node *n, const binding *env, int mi
     const wff_node *a;
     int prec = print_precedence(n);
     switch (n->kind) {
+    case WFF_NUMBER:
+        fwrite(n->text, 1, n->len, stdout); break;
     case WFF_NAME: case WFF_INDEX:
         emit_name(c, n, env, min); break;
     case WFF_FORALL: case WFF_EXISTS: {
@@ -113,7 +115,7 @@ static void emit(const context *c, const wff_node *n, const binding *env, int mi
             if (a->next) fputs(", ", stdout);
         }
         putchar(')'); break;
-    case WFF_NOT:
+    case WFF_NOT: case WFF_NEG:
         if (prec < min) putchar('(');
         fputs(wff_spelling(n->kind), stdout); emit(c, n->left, env, prec);
         if (prec < min) putchar(')');
