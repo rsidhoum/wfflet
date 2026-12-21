@@ -1,14 +1,18 @@
 # Wfflet
 
-A header-only, C99, allocation-free parser for logical formulas, terms, and sequents.
-Supports:
-- Mixed ASCII/Unicode notation
-- Epsilon terms
-- Lambda abstractions
-- De Bruijn indices
-- Higher-order applications
-- Types annotations
-- Substitutions
+A header-only, C99, allocation-free libraries for manipulating logical formulas and proofs.
+
+| Header | Description |
+|---|---|
+| `wfflet.h` | Formula, term and sequent parser |
+| `wffprint.h` | Unicode, LaTeX and Typst rendering |
+| `wffdimacs.h` | Propositional CNF encoding and DIMACS export |
+| `tptp.h` | TPTP/TSTP parser (CNF, FOF, TFF, THF) |
+| `wffproof.h` | EPIC proof format parser |
+
+Supports mixed ASCII/Unicode notation, epsilon terms, lambda abstractions, De Bruijn indices, higher-order applications, type annotations, substitutions and arithmetic.
+
+No external dependencies. Copy the headers you need into your project.
 
 ## Quick start
 
@@ -55,6 +59,47 @@ wff_node *wff_parse(const char *input, size_t len,
 Returns the root of the AST or NULL on failure.
 The input and the arena must remain valid while the AST is in use.
 Text slices are not null-terminated.
+
+## Additional APIs
+
+### Printing (`wffprint.h`)
+
+```c
+void wff_print(FILE *out, const wff_node *n);
+void wff_print_latex(FILE *out, const wff_node *n);
+void wff_print_typst(FILE *out, const wff_node *n);
+```
+
+Render an AST without normalization or a trailing newline.
+LaTeX and Typst output contains math-mode source.
+
+### DIMACS (`wffdimacs.h`)
+
+- `wff_cnf_requirements`: compute required storage capacities.
+- `wff_cnf_encode`: encode formulas into caller-owned CNF storage.
+- `wff_dimacs_write`: serialize the CNF to DIMACS.
+
+Uses Tseitin encoding. Non-propositional expressions are treated as opaque atoms.
+A sequent is encoded as its counterexample: the sequent is valid iff the resulting CNF is unsatisfiable.
+
+See [examples/dimacs.c](examples/dimacs.c).
+
+### TPTP/TSTP (`tptp.h`)
+
+- `tptp_parse`: parse an unannotated formula, term or type.
+- `tptp_read`: read an annotated record or include directive.
+
+Supports CNF, FOF, TFF and THF syntax, including TSTP annotations.
+Does not expand includes or perform semantic validation.
+
+### Proof format (`wffproof.h`)
+
+- `wffproof_read`: read a definition or proof step.
+- `wffproof_expr`: parse a formula from a record.
+- `wffproof_arguments`: parse rule arguments.
+- `wffproof_strip_comments`: remove `%` comments in place.
+
+See the individual headers for detailed API documentation.
 
 ### AST
 
@@ -121,6 +166,16 @@ ASCII and Unicode notation can be freely mixed. Common spellings:
 | ↔ | `iff`, `equivalent`, `<->`, `<=>` |
 | = | `equals`, `eq`, `==` |
 | ⊢ | `\|-` |
+| ≠ | `!=`, `<>`, `/=` |
+| < | `<` |
+| ≤ | `<=` |
+| > | `>` |
+| ≥ | `>=` |
+| + | `+` |
+| − | `-` |
+| × | `*` |
+| ÷ | `/` |
+| mod | `%`, `mod` |
 
 Simplified EBNF:
 
@@ -142,14 +197,18 @@ bindings     = binding { "," binding } ;
 binding      = target (":=" | "↦" | "→") formula
              | formula "/" target ;
 target       = name | index ;
-index        = ["#"] digit {digit} ;
+number       = digit {digit} ;
+index        = "#" number ;
+binary       = "=" | "≠" | "<" | "≤" | ">" | "≥"
+             | "+" | "−" | "×" | "÷" | "mod"
+             | "∧" | "⊕" | "∨" | "→" | "↔" ;
 binary       = "=" | "∧" | "⊕" | "∨" | "→" | "↔" ;
 ```
 
 Precedence, strongest to weakest:
 
 ```text
-application > substitution > = > ¬/dotless binders > ∧ > ⊕ > ∨ > → > ↔
+application > substitution > unary minus > ×/÷/mod > +/− =/≠/</≤/>/≥ > ¬/dotless binders > ∧ > ⊕ > ∨ > → > ↔
 ```
 
 All binary operators are left-associative, except implication and type arrows.
@@ -160,7 +219,7 @@ A dotless binder has the precedence of negation.
 forall x y. P x y
 forall f : int -> float x : int. P(f x)
 forall x P(x) or Q
-forall forall (P(0, 1))
+forall forall (P(#0, #1))
 eps x. P x
 (lambda x. x) y
 P x[x -> y]
@@ -171,6 +230,36 @@ A, B |- C, D
 Multiple dotless bound variables require explicit types after the first.
 For anonymous dotless binders, use a parenthesized body or another quantifier/epsilon binder.
 
+## Command-line tool
+
+Run `make` to build the `wfflet` executable in `src/`.
+
+```sh
+echo 'forall x. P x -> Q x' | ./src/wfflet
+```
+
+| Commands | Description |
+|---|---|
+| `print`, `latex`, `typst` | Formula rendering |
+| `db`, `named` | Binder representation |
+| `subst`, `beta`, `norm` | Substitution and normalization |
+| `alpha`, `equal`, `unify` | Formula comparison and unification |
+| `eps`, `inst`, `critical` | Quantifier and epsilon calculus operations |
+| `prop`, `unsat`, `dimacs` | Propositional reasoning and SAT export |
+| `type` | Type inference |
+| `tptp`, `from-tptp` | TPTP/TSTP processing |
+| `proof`, `check` | EPIC proof parsing and verification |
+| `proof-latex`, `proof-typst`, `proof-dot`, `bussproofs` | Proof rendering |
+
+```sh
+echo 'forall x. P x' | ./src/wfflet eps
+echo '(lambda x. x) y' | ./src/wfflet norm
+echo 'A, A -> B |- B' | ./src/wfflet prop
+echo 'A and not A' | ./src/wfflet dimacs | cadical
+./src/wfflet check proof.wff
+```
+
+Run `./src/wfflet --help` for the complete command reference.
 ## Examples
 
 Run `make` to build the examples:
