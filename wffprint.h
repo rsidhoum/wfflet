@@ -52,20 +52,25 @@ static inline void wff_print_binding(FILE *out, const wff_node *n) {
 static inline int wff_print_precedence(const wff_node *n) {
     int prec = wff_precedence(n->kind);
     if (prec) return prec;
+    if (n->kind == WFF_SEQUENT) return WFF_PREC_SEQUENT;
     if (wff_is_binder(n->kind)) return 0;
     if (n->kind == WFF_NOT) return WFF_PREC_PREFIX;
     if (n->kind == WFF_NEG) return WFF_PREC_NEG;
     if (n->kind == WFF_SUBST) return WFF_PREC_SUBST;
     return WFF_PREC_ATOM;
 }
-static inline void wff_print_expr(FILE *out, const wff_node *n, int min);
-static inline void wff_print_list(FILE *out, const wff_node *n) {
+static inline void wff_print_text(FILE *out, const wff_node *n, int min, int ascii);
+static inline void wff_print_list(FILE *out, const wff_node *n, int ascii) {
     for (; n; n = n->next) {
-        wff_print_expr(out, n, WFF_PREC_COMMA + 1);
+        wff_print_text(out, n, WFF_PREC_SEQUENT + 1, ascii);
         if (n->next) fputs(", ", out);
     }
 }
-static inline void wff_print_expr(FILE *out, const wff_node *n, int min) {
+static inline void wff_print_side(FILE *out, const wff_node *context, int ascii) {
+    if (context->left->kind == WFF_CONTEXT) wff_print_text(out, context, 0, ascii);
+    else wff_print_list(out, context->left, ascii);
+}
+static inline void wff_print_text(FILE *out, const wff_node *n, int min, int ascii) {
     const wff_node *a;
     int k = n->kind, prec = wff_print_precedence(n), parens = prec < min;
     if (parens) fputc('(', out);
@@ -76,56 +81,59 @@ static inline void wff_print_expr(FILE *out, const wff_node *n, int min) {
     case WFF_NAME: case WFF_NUMBER:
         fwrite(n->text, 1, n->len, out); break;
     case WFF_CALL:
-        wff_print_expr(out, n->left, WFF_PREC_ATOM);
-        fputc('(', out); wff_print_list(out, n->right); fputc(')', out); break;
+        wff_print_text(out, n->left, WFF_PREC_ATOM, ascii);
+        fputc('(', out); wff_print_list(out, n->right, ascii); fputc(')', out); break;
     case WFF_FORALL: case WFF_EXISTS: case WFF_EPSILON: case WFF_LAMBDA:
-        fputs(wff_spelling(n->kind), out);
+        fputs((ascii ? wff_ascii_spelling(n->kind) : wff_spelling(n->kind)), out);
+        if (ascii) fputc(' ', out);
         wff_print_binding(out, n);
         while (n->text && n->left->kind == n->kind &&
                n->left->text) {
             n = n->left; fputc(' ', out); wff_print_binding(out, n);
         }
         fputs(". ", out);
-        wff_print_expr(out, n->left, 0);
+        wff_print_text(out, n->left, WFF_PREC_SEQUENT + 1, ascii);
         break;
     case WFF_NOT: case WFF_NEG:
-        fputs(wff_spelling(n->kind), out); wff_print_expr(out, n->left, prec); break;
-    case WFF_EMPTY:
-        fputs("()", out); break;
+        fputs((ascii ? wff_ascii_spelling(n->kind) : wff_spelling(n->kind)), out);
+        if (ascii && k == WFF_NOT) fputc(' ', out);
+        wff_print_text(out, n->left, prec, ascii); break;
+    case WFF_CONTEXT:
+        fputc('{', out); wff_print_list(out, n->left, ascii); fputc('}', out); break;
     case WFF_SEQUENT:
-        if (n->left->kind != WFF_EMPTY) {
-            wff_print_expr(out, n->left, prec); fputc(' ', out);
+        if (n->left->left) {
+            wff_print_side(out, n->left, ascii); fputc(' ', out);
         }
-        fputs(wff_spelling(n->kind), out);
-        if (n->right->kind != WFF_EMPTY) {
-            fputc(' ', out); wff_print_expr(out, n->right, prec + 1);
+        fputs(ascii ? "|-" : "⊢", out);
+        if (n->right->left) {
+            fputc(' ', out); wff_print_side(out, n->right, ascii);
         }
-        break;
-    case WFF_COMMA:
-        wff_print_expr(out, n->left, prec);
-        fputs(", ", out);
-        wff_print_expr(out, n->right, prec + 1);
         break;
     case WFF_SUBST:
-        wff_print_expr(out, n->left, WFF_PREC_SUBST); fputc('[', out);
+        wff_print_text(out, n->left, WFF_PREC_SUBST, ascii); fputc('[', out);
         for (a = n->right; a; a = a->next) {
-            wff_print_expr(out, a->left, 0); fputs(" := ", out);
-            wff_print_expr(out, a->right, WFF_PREC_COMMA + 1);
+            wff_print_text(out, a->left, 0, ascii); fputs(ascii ? " := " : " ↦ ", out);
+            wff_print_text(out, a->right, WFF_PREC_SEQUENT + 1, ascii);
             if (a->next) fputs(", ", out);
         }
         fputc(']', out); break;
     default:
-        wff_print_expr(out, n->left, prec + wff_right_assoc(n->kind));
-        fprintf(out, " %s ", wff_spelling(n->kind));
-        wff_print_expr(out, n->right, prec + !wff_right_assoc(n->kind));
+        wff_print_text(out, n->left, prec + wff_right_assoc(n->kind), ascii);
+        fprintf(out, " %s ", (ascii ? wff_ascii_spelling(n->kind) : wff_spelling(n->kind)));
+        wff_print_text(out, n->right, prec + !wff_right_assoc(n->kind), ascii);
     }
     if (parens) fputc(')', out);
 }
+static inline void wff_print_expr(FILE *out, const wff_node *n, int min) {
+    wff_print_text(out, n, min, 0);
+}
 static inline void wff_print(FILE *out, const wff_node *n) {
-    wff_print_expr(out, n, 0);
+    wff_print_text(out, n, 0, 0);
+}
+static inline void wff_print_ascii(FILE *out, const wff_node *n) {
+    wff_print_text(out, n, 0, 1);
 }
 
-// Truth constants are conventional names, not built-in types.
 static inline int wff_print_constant(const wff_node *n) {
     if (n->kind != WFF_NAME) return -1;
     const char *const names[] = {"⊤", "true", "top", "⊥", "false", "bot"};
@@ -240,7 +248,7 @@ static inline void wff_math_binder(FILE *out,const wff_node *n,wff_math_style st
 }
 static inline void wff_math_list(FILE *out,const wff_node *n,wff_math_style style, int wrap) {
     for (;n;n=n->next) {
-        wff_math_expr(out,n,WFF_PREC_COMMA + 1,style, wrap);
+        wff_math_expr(out,n,WFF_PREC_SEQUENT + 1,style, wrap);
         if (n->next) fputs(style==WFF_MATH_LATEX && wrap ? ",\\allowbreak{} " : ", ",out);
     }
 }
@@ -272,31 +280,29 @@ static inline void wff_math_expr(FILE *out,const wff_node *n,int min,wff_math_st
             wff_math_binder(out,n,style);
         }
         fputs(style==WFF_MATH_LATEX ? ".\\; " : ". ",out);
-        wff_math_expr(out,n->left,0,style, wrap); break;
+        wff_math_expr(out,n->left,WFF_PREC_SEQUENT + 1,style, wrap); break;
     case WFF_NOT: case WFF_NEG:
         fprintf(out,"%s ",wff_math_symbol(n->kind,style));
         wff_math_expr(out,n->left,prec,style, wrap); break;
-    case WFF_EMPTY:
-        fputs("()", out); break;
+    case WFF_CONTEXT:
+        fputs(style==WFF_MATH_LATEX ? "\\{" : "\"{\"",out);
+        wff_math_list(out,n->left,style,wrap);
+        fputs(style==WFF_MATH_LATEX ? "\\}" : "\"}\"",out); break;
     case WFF_SEQUENT:
-        if (n->left->kind != WFF_EMPTY) {
-            wff_math_expr(out,n->left,prec,style,wrap); fputc(' ',out);
+        if (n->left->left) {
+            wff_math_list(out,n->left->left,style,wrap); fputc(' ',out);
         }
         fputs(wff_math_symbol(n->kind,style),out);
-        if (n->right->kind != WFF_EMPTY) {
-            fputc(' ',out); wff_math_expr(out,n->right,prec + 1,style,wrap);
+        if (n->right->left) {
+            fputc(' ',out); wff_math_list(out,n->right->left,style,wrap);
         }
         break;
-    case WFF_COMMA:
-        wff_math_expr(out,n->left,prec,style,wrap);
-        fputs(style==WFF_MATH_LATEX && wrap ? ",\\allowbreak{} " : ", ",out);
-        wff_math_expr(out,n->right,prec + 1,style,wrap); break;
     case WFF_SUBST:
         wff_math_expr(out,n->left,WFF_PREC_SUBST,style, wrap); fputc('[',out);
         for (const wff_node *b=n->right;b;b=b->next) {
             wff_math_expr(out,b->left,0,style, wrap);
             fputs(style==WFF_MATH_LATEX ? " \\mathrel{:=} " : " := ",out);
-            wff_math_expr(out,b->right,WFF_PREC_COMMA + 1,style, wrap);
+            wff_math_expr(out,b->right,WFF_PREC_SEQUENT + 1,style, wrap);
             if (b->next) fputs(", ",out);
         }
         fputc(']',out); break;

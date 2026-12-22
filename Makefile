@@ -1,12 +1,23 @@
-CFLAGS = -std=c99 -Wall -Wextra -pedantic -O2 -I.
+CPPFLAGS += -I.
+CFLAGS = -std=c99 -Wall -Wextra -pedantic -O2
+
+EXAMPLES = examples/dimacs examples/parse examples/prefix
 
 .PHONY: all examples clean
-src/all: src/wfflet src/wffinfer examples
+all: src/wfflet examples
 
-src/wfflet: src/wfflet.c
+src/wfflet: src/main.c src/typecheck.h wfflet.h wfftptp.h wffprint.h wffdimacs.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
 
-examples: examples/dimacs examples/parse examples/prefix
+examples: $(EXAMPLES)
+
+$(EXAMPLES): %: %.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
+
+examples/dimacs: wffdimacs.h wffprint.h wfflet.h
+examples/parse: wfflet.h
+examples/prefix: wffprint.h wfflet.h
 
 clean:
-	rm -f examples/dimacs examples/parse examples/prefix
+	rm -f $(EXAMPLES)
 	rm -f src/wfflet
