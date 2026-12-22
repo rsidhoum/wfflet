@@ -66,11 +66,12 @@ typedef struct {
     size_t start, end;
 } wff_tptp_record;
 typedef enum { WFF_TPTP_OK, WFF_TPTP_ERR_TOKEN, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_ERR_ARENA,
-               WFF_TPTP_ERR_DIALECT, WFF_TPTP_ERR_DEPTH } wff_tptp_error_kind;
+               WFF_TPTP_ERR_DIALECT, WFF_TPTP_ERR_DEPTH, WFF_TPTP_EOF } wff_tptp_error_kind;
 typedef struct { wff_tptp_error_kind kind; size_t offset; wff_tptp_kind found, expected; } wff_tptp_error;
 static inline const char *wff_tptp_error_message(wff_tptp_error_kind kind) {
     switch (kind) {
     case WFF_TPTP_OK: return "ok";
+    case WFF_TPTP_EOF: return "end of input";
     case WFF_TPTP_ERR_TOKEN: return "unexpected or invalid token";
     case WFF_TPTP_ERR_EXPECTED: return "missing expected token";
     case WFF_TPTP_ERR_ARENA: return "insufficient arena";
@@ -302,29 +303,32 @@ static inline int wff_tptp_label(wff_tptp_parser *p,wff_tptp_slice *out) {
 }
 /* Parse an unannotated formula, term or type expression.
    If end is supplied, return the first unconsumed token; otherwise
-   require the entire input. NULL on failure. */
-static inline wff_tptp_node *wff_tptp_parse(const char *input,size_t len,wff_tptp_node *arena,size_t cap,
-                                    const char **end,wff_tptp_error *error) {
+   require the entire input. The output node is NULL on failure. */
+static inline wff_tptp_error wff_tptp_parse(const char *input,size_t len,wff_tptp_node *arena,size_t cap,
+                                    wff_tptp_node **out,const char **end) {
     wff_tptp_parser p={.input=input,.s=input,.limit=input+len,.arena=arena,.cap=cap};
     wff_tptp_lex(&p);
     wff_tptp_node *n=wff_tptp_expr(&p,0);
     if (n && !end && p.token.kind!=WFF_TPTP_END) { wff_tptp_error_set(&p,WFF_TPTP_ERR_EXPECTED,WFF_TPTP_END); n=NULL; }
     if (end) *end=n?p.token.start:NULL;
-    if (error) *error=p.error;
-    return n;
+    *out = n;
+    return p.error;
 }
-/* Parse one annotated record. 1 = success, 0 = EOF, -1 = error;
+/* Parse one annotated record. The returned diagnostic distinguishes success, EOF and errors.
    if end is supplied it advances past the terminating dot (NULL on error).
    Reuse the arena after consuming the record, or retain it to keep the AST.
    len+1 nodes is a conservative capacity. Source/selection trees and
    formula occupy the same arena. The input need not be NUL-terminated. */
-static inline int wff_tptp_read(const char *input,size_t len,wff_tptp_node *arena,size_t cap,
-                            wff_tptp_record *out,const char **end,wff_tptp_error *error) {
+static inline wff_tptp_error wff_tptp_read(const char *input,size_t len,wff_tptp_node *arena,size_t cap,
+                            wff_tptp_record *out,const char **end) {
     wff_tptp_parser p={.input=input,.s=input,.limit=input+len,.arena=arena,.cap=cap};
     wff_tptp_record r={0}; wff_tptp_slice dialect;
     if (end) *end=NULL;
     wff_tptp_lex(&p);
-    if (p.token.kind==WFF_TPTP_END) { if (end) *end=p.s; if (error) *error=p.error; return 0; }
+    if (p.token.kind==WFF_TPTP_END) {
+        if (end) *end=p.s;
+        return (wff_tptp_error){.kind=WFF_TPTP_EOF};
+    }
     r.start=(size_t)(p.token.start-input);
     if (!wff_tptp_label(&p,&dialect)) goto fail;
     if (wff_tptp_is(dialect,"cnf")) r.language=WFF_TPTP_CNF;
@@ -357,11 +361,8 @@ static inline int wff_tptp_read(const char *input,size_t len,wff_tptp_node *aren
     r.end=(size_t)(p.token.end-input);
     *out=r;
     if (end) *end=input+r.end;
-    if (error) *error=p.error;
-    return 1;
-fail:
-    if (error) *error=p.error;
-    return -1;
+    fail:
+    return p.error;
 }
 
 #endif

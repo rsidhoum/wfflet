@@ -6,10 +6,10 @@
 int main(int argc, char **argv) {
     const char *input = argc > 1 ? argv[1] : "forall x. P x # a comment";
     wff_node arena[128];
-    wff_error error;
     const char *end;
-    wff_node *f = wff_parse(input, strlen(input), arena, 128, &end, &error);
-    if (!f) {
+    wff_node *f;
+    wff_error error = wff_parse(input, strlen(input), arena, 128, &f, &end);
+    if (error.kind != WFF_OK) {
         printf("Parse error at byte %zu\n", error.offset);
         return 1;
     }

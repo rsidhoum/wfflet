@@ -53,7 +53,9 @@ typedef struct {
     wff_node *arguments;          /* List of Wfflet expressions */
 } wff_infer_record;
 
+typedef enum { WFF_INFER_OK, WFF_INFER_EOF, WFF_INFER_ERR_SYNTAX } wff_infer_error_kind;
 typedef struct {
+    wff_infer_error_kind kind;
     size_t offset;
     const char *message;
     wff_error syntax;
@@ -132,24 +134,23 @@ static inline const char *wff_infer_rule(wff_parser *p, wff_infer_record *record
     return wff_infer_take(p, ";") ? NULL : "expected ';' after axiom conclusion";
 }
 
-/* Read one instruction. Return 1 on success, 0 at EOF, or -1 on error.
+/* Read one instruction. The returned kind distinguishes WFF_INFER_OK, WFF_INFER_EOF and errors.
    On success end points just after the instruction, at EOF to input+len,
    and on error it is NULL. All offsets are relative to input. Keep input
    and arena alive while the record is in use. The arena can be reused
    after the record is consumed, including after a failed read. */
-static inline int wff_infer_read(const char *input, size_t len,
+static inline wff_infer_error wff_infer_read(const char *input, size_t len,
                                  wff_node *arena, size_t cap, wff_infer_record *out,
-                                 const char **end, wff_infer_error *error) {
+                                 const char **end) {
     wff_parser p = {.input = input, .s = input, .limit = input + len,
                     .nodes = arena, .cap = cap};
     wff_infer_record record = {0};
     const char *message = NULL;
     if (end) *end = NULL;
-    if (error) *error = (wff_infer_error){0};
     wff_lex(&p);
     if (p.t.kind == WFF_END) {
         if (end) *end = p.limit;
-        return 0;
+        return (wff_infer_error){.kind=WFF_INFER_EOF};
     }
     record.start = (size_t)(p.t.text - input);
     if (wff_infer_word(&p, "import")) {
@@ -169,17 +170,14 @@ static inline int wff_infer_read(const char *input, size_t len,
         else if (!wff_infer_take(&p, ";")) message = "expected ';' after rule application";
     }
     if (message) {
-        if (error) {
-            size_t offset = p.error.kind == WFF_OK ? (size_t)(p.t.text - input)
-                                                 : p.error.offset;
-            *error = (wff_infer_error){offset, message, p.error};
-        }
-        return -1;
+        size_t offset = p.error.kind == WFF_OK ? (size_t)(p.t.text - input)
+                                             : p.error.offset;
+        return (wff_infer_error){WFF_INFER_ERR_SYNTAX, offset, message, p.error};
     }
     record.end = p.last;
     *out = record;
     if (end) *end = input + record.end;
-    return 1;
+    return (wff_infer_error){.kind=WFF_INFER_OK};
 }
 
 #endif

@@ -511,8 +511,9 @@ static N *tptp_name_node(const wff_tptp_node *n) {
         !wff_tptp_is(s,"top") && !wff_tptp_is(s,"bot") && !wff_tptp_is(s,"true") && !wff_tptp_is(s,"false")) {
         int simple=1;
         for (size_t i=0;i<s.len;++i) if (!wff_tptp_wordchar(s.text[i])) simple=0;
-        N *a=simple ? wff_parse(s.text,s.len,tmp,1,NULL,NULL) : NULL;
-        if (a && a->kind==WFF_NAME) return leaf(WFF_NAME,s.text,s.len);
+        N *a;
+        if (simple && wff_parse(s.text,s.len,tmp,1,&a,NULL).kind==WFF_OK &&
+            a->kind==WFF_NAME) return leaf(WFF_NAME,s.text,s.len);
     }
     /* Injective escape for names not representable in Wfflet. Quoted
        ordinary lower-case names and unquoted names share a category. */
@@ -632,18 +633,18 @@ static int tptp_stream(FILE *in,int convert) {
     const char *cur=s,*end=s+len,*next;
     wff_tptp_node *arena=alloc(cap*sizeof *arena);
     for (;;) {
-        wff_tptp_record r; wff_tptp_error e;
-        int status=wff_tptp_read(cur,(size_t)(end-cur),arena,cap,&r,&next,&e);
-        if (status<0 && e.kind==WFF_TPTP_ERR_ARENA) {
+        wff_tptp_record r;
+        wff_tptp_error e=wff_tptp_read(cur,(size_t)(end-cur),arena,cap,&r,&next);
+        if (e.kind==WFF_TPTP_EOF) break;
+        if (e.kind==WFF_TPTP_ERR_ARENA) {
             if (cap>SIZE_MAX/2/sizeof *arena) die("TPTP arena too large");
             cap*=2; arena=alloc(cap*sizeof *arena); continue;
         }
-        if (status<0) {
+        if (e.kind!=WFF_TPTP_OK) {
             printf("TPTP parse error at byte %zu: %s\n",(size_t)(cur-s)+e.offset,
                    wff_tptp_error_message(e.kind));
             reset(); return 1;
         }
-        if (!status) break;
         if (convert) output(tptp_formula(&r));
         else { fwrite(cur+r.start,1,r.end-r.start,stdout); putchar('\n'); }
         cur=next;
@@ -771,9 +772,9 @@ static int submit(command cmd,char *s,size_t len) {
     }
     if (len>=SIZE_MAX/sizeof(N)) die("input too large");
     N *arena=alloc((len+1)*sizeof *arena);
-    wff_error error;
-    N *root=wff_parse(s,len,arena,len+1,NULL,&error);
-    if (!root) {
+    N *root;
+    wff_error error=wff_parse(s,len,arena,len+1,&root,NULL);
+    if (error.kind!=WFF_OK) {
         printf("Parse error at byte %zu",error.offset);
         const char *expected=wff_spelling(error.expected);
         if (expected) printf(" (expected %s)",expected);

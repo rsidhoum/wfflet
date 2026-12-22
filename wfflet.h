@@ -528,11 +528,11 @@ static inline wff_node *wff_sequence(wff_parser *p, int bare_contexts) {
 /* Public parser: parse exactly len bytes (no terminating NUL required).
    If end is supplied, parse a prefix and return the first unconsumed token,
    or input+len when exhausted; on failure *end is NULL. Without end,
-   require all input. Optional error receives the first diagnostic or WFF_OK.
+   require all input. The output node is NULL on failure. The returned diagnostic has kind WFF_OK on success.
    cap counts nodes. Keep the input and arena alive while the AST is used. */
-static inline wff_node *wff_parse(const char *input, size_t len,
+static inline wff_error wff_parse(const char *input, size_t len,
                                  wff_node *arena, size_t cap,
-                                 const char **end, wff_error *error) {
+                                 wff_node **out, const char **end) {
     wff_parser p = {.input = input, .s = input, .limit = input + len,
                     .nodes = arena, .cap = cap};
     wff_node *root;
@@ -540,8 +540,8 @@ static inline wff_node *wff_parse(const char *input, size_t len,
     root = wff_sequence(&p, 1);
     if (root && !end && p.t.kind != WFF_END) root = wff_fail(&p, WFF_ERR_EXPECTED, WFF_END);
     if (end) *end = root ? p.t.text : NULL;
-    if (error) *error = p.error;
-    return root;
+    *out = root;
+    return p.error;
 }
 
 #endif

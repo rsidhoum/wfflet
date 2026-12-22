@@ -14,9 +14,9 @@ Copy `wfflet.h` into your project. Add `wffprint.h` if you want to print the AST
 int main(void) {
     const char input[] = "A, A -> B |- B";
     wff_node arena[64];
-    wff_error error;
-    wff_node *root = wff_parse(input, sizeof input - 1, arena, 64, NULL, &error);
-    if (!root) {
+    wff_node *root;
+    wff_error error = wff_parse(input, sizeof input - 1, arena, 64, &root, NULL);
+    if (error.kind != WFF_OK) {
         fprintf(stderr, "Parse error at byte %zu\n", error.offset);
         return 1;
     }
@@ -28,6 +28,10 @@ int main(void) {
 Pass a byte length and an arena capacity in nodes. Supplying an `end`
 pointer lets you parse a prefix and find the next token. Keep the input
 and arena alive while using the AST. Node text slices carry a length.
+
+Parsers return a diagnostic by value and write parsed data through an
+output pointer. Read the diagnostic’s `kind` for success, end of input
+(for record readers), or failure.
 
 | Header | Purpose |
 |---|---|
