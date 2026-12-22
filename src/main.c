@@ -654,46 +654,33 @@ typedef enum {
     PRINT, ASCII, DB, NAMED, SUBST, BETA, NORM, EPS, ALPHA, EQUAL, UNIFY, INST, CRITICAL, PROP, UNSAT, DIMACS, TYPE, LATEX, TYPST, WFF_TPTP_PRINT, FROM_TPTP
 } command;
 static const struct { const char *name,*description; command cmd; } commands[] = {
-    {"print", "canonical Unicode printing (default)", PRINT},
-    {"ascii", "canonical ASCII operator printing", ASCII},
-    {"db", "convert named binders to De Bruijn indices", DB},
-    {"named", "give De Bruijn binders fresh names", NAMED},
-    {"subst", "evaluate explicit substitutions", SUBST},
-    {"beta", "beta-normalize (no explicit substitutions)", BETA},
-    {"norm", "evaluate substitutions, then beta-normalize", NORM},
-    {"eps", "translate quantifiers into epsilon terms", EPS},
-    {"alpha", "A |- B: test alpha-equivalence", ALPHA},
-    {"equal", "A |- B: compare normalized forms", EQUAL},
-    {"unify", "A |- B: syntactic MGU (free names are variables)", UNIFY},
-    {"inst", "binder |- term: instantiate the binder body", INST},
-    {"critical", "epsilon-term |- witness: generate critical formula", CRITICAL},
-    {"prop", "propositional tautology or sequent validity", PROP},
-    {"unsat", "F: propositional unsatisfiability", UNSAT},
-    {"dimacs", "export formula or sequent counterexample as DIMACS CNF", DIMACS},
-    {"type", "simply typed inference and signatures", TYPE},
-    {"tptp", "parse and print TPTP/TSTP records (CNF/FOF/TFF/THF)", WFF_TPTP_PRINT},
-    {"from-tptp", "convert representable TPTP formulas to Wfflet", FROM_TPTP},
-    {"latex", "render formula as LaTeX math source", LATEX},
-    {"typst", "render formula as Typst math source", TYPST},
+    {"print", "Print Unicode (default)", PRINT},
+    {"ascii", "Print ASCII operators", ASCII},
+    {"db", "Use De Bruijn indices", DB},
+    {"named", "Name binders", NAMED},
+    {"subst", "Apply substitutions", SUBST},
+    {"beta", "Beta-normalize", BETA},
+    {"norm", "Apply substitutions and beta-normalize", NORM},
+    {"eps", "Translate quantifiers to epsilon terms", EPS},
+    {"alpha", "Test alpha-equivalence of A |- B", ALPHA},
+    {"equal", "Compare normalized forms of A |- B", EQUAL},
+    {"unify", "Unify A |- B syntactically", UNIFY},
+    {"inst", "Instantiate binder |- term", INST},
+    {"critical", "Generate a critical formula from epsilon-term |- witness", CRITICAL},
+    {"prop", "Check propositional validity", PROP},
+    {"unsat", "Check propositional unsatisfiability", UNSAT},
+    {"dimacs", "Export DIMACS CNF", DIMACS},
+    {"type", "Infer simple types and signatures", TYPE},
+    {"tptp", "Print TPTP/TSTP records", WFF_TPTP_PRINT},
+    {"from-tptp", "Convert TPTP formulas to Wfflet", FROM_TPTP},
+    {"latex", "Print LaTeX math", LATEX},
+    {"typst", "Print Typst math", TYPST},
 };
 static void help(void) {
     puts("Usage: wfflet [command] [file ...]\n"
-         "Input: one expression/sequent per line; - or no files means stdin.\n"
-         "Dimacs: one formula or sequent through EOF (newlines allowed).\n"
-         "TPTP commands: complete annotated documents, including TSTP annotations.\n"
-         "Commands:");
+         "\nCommands:");
     for (size_t i=0;i<sizeof commands/sizeof *commands;i++)
         printf("  %-9s %s\n",commands[i].name,commands[i].description);
-    puts("\nTransforms print alpha-equivalent named terms unless db is used.\n"
-         "Unify normalizes substitutions and beta-redexes, but is syntactic,\n"
-         "not higher-order unification modulo beta/eta.\n"
-         "Prop/unsat/dimacs recognize top/true/⊤ and bot/false/⊥ as truth constants;\n"
-         "comparisons, arithmetic, quantifiers and predicates are otherwise opaque atoms.\n"
-         "From-tptp closes CNF variables; names/types not representable in Wfflet\n"
-         "are escaped or rejected. Include directives are not expanded.\n"
-         "Answers and diagnostics go to stdout; a negative answer or error\n"
-         "makes the exit status nonzero. Limits: 10000 beta steps,\n"
-         "2 million DPLL search nodes, 128 MiB scratch per request.");
 }
 static int execute(command cmd,N *root,N *arena,size_t len) {
     C *a,*b;
