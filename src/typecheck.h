@@ -138,15 +138,10 @@ static ty *symbol_type(checker *c, const wff_node *n) {
 }
 
 static ty *infer(checker *c, const wff_node *n, const scope *e);
-/* At a context boundary a single formula is a singleton context. A ctx
- * parameter, and explicit contexts already denote contexts.
- * This is a type-checker convention, not a parser restriction. */
+/* Context nodes check their own members. Other nodes are formulas. */
 static int infer_context(checker *c, const wff_node *n, const scope *e) {
     ty *t=infer(c,n,e);
-    if (!t) return 0;
-    t=representative(t);
-    if (!t->domain && equal(t->tag,t->len,"ctx",3)) return 1;
-    return unify(c,t,c->formula);
+    return t && (n->kind==WFF_CONTEXT || unify(c,t,c->formula));
 }
 
 static ty *infer(checker *c, const wff_node *n, const scope *e) {
@@ -276,7 +271,7 @@ static int wfflet_typecheck(size_t len, wff_node *arena, wff_node *root) {
         fputs("Out of memory\n", stdout); return 1;
     }
     c.formula = fresh(&c, NULL, 0);
-    c.context = fresh(&c, "ctx", 3);
+    c.context = fresh(&c, NULL, 0);
     t = c.formula && c.context ? infer(&c, root, NULL) : NULL;
     if (!t) {
         fprintf(stdout, "Type error: %s", c.error ? c.error : "unknown error");
