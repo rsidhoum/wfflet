@@ -39,21 +39,24 @@ SOFTWARE.
    A parameter is a name with an optional Wfflet type annotation.
    Applications after a lemma are separate instructions. The reader does
    not resolve imports, check rules, assign types, or track open goals. */
-typedef enum {
-    WFF_INFER_IMPORT, WFF_INFER_AXIOM, WFF_INFER_LEMMA, WFF_INFER_APPLY
-} wff_infer_kind;
+typedef enum { WFF_INFER_IMPORT, WFF_INFER_AXIOM, WFF_INFER_LEMMA, WFF_INFER_APPLY } wff_infer_kind;
 
 typedef struct {
     wff_infer_kind kind;
-    const char *name;             /* Borrowed rule name or import path */
+    const char *name; /* Borrowed rule name or import path */
     size_t name_len, start, end;
-    wff_node *parameters;         /* List of names with optional type_node */
-    wff_node *premises;           /* List of sequents in declaration order */
+    wff_node *parameters; /* List of names with optional type_node */
+    wff_node *premises;   /* List of sequents in declaration order */
     wff_node *conclusion;
-    wff_node *arguments;          /* List of Wfflet expressions */
+    wff_node *arguments; /* List of Wfflet expressions */
 } wff_infer_record;
 
-typedef enum { WFF_INFER_OK, WFF_INFER_EOF, WFF_INFER_ERR_SYNTAX, WFF_INFER_ERR_RECORD_CAPACITY } wff_infer_error_kind;
+typedef enum {
+    WFF_INFER_OK,
+    WFF_INFER_EOF,
+    WFF_INFER_ERR_SYNTAX,
+    WFF_INFER_ERR_RECORD_CAPACITY
+} wff_infer_error_kind;
 typedef struct {
     wff_infer_error_kind kind;
     size_t offset;
@@ -63,13 +66,11 @@ typedef struct {
 
 static inline int wff_infer_at(const wff_parser *p, const char *text) {
     size_t len = strlen(text);
-    return len <= (size_t)(p->limit - p->t.text) &&
-           !memcmp(p->t.text, text, len);
+    return len <= (size_t)(p->limit - p->t.text) && !memcmp(p->t.text, text, len);
 }
 
 static inline int wff_infer_word(const wff_parser *p, const char *word) {
-    return p->t.kind == WFF_NAME && p->t.len == strlen(word) &&
-           wff_infer_at(p, word);
+    return p->t.kind == WFF_NAME && p->t.len == strlen(word) && wff_infer_at(p, word);
 }
 
 static inline int wff_infer_take(wff_parser *p, const char *text) {
@@ -80,8 +81,9 @@ static inline int wff_infer_take(wff_parser *p, const char *text) {
 }
 
 static inline int wff_infer_name(wff_parser *p, wff_infer_record *record) {
-    if (p->t.kind != WFF_NAME || wff_infer_word(p, "import") ||
-        wff_infer_word(p, "axiom") || wff_infer_word(p, "lemma")) return 0;
+    if (p->t.kind != WFF_NAME || wff_infer_word(p, "import") || wff_infer_word(p, "axiom") ||
+        wff_infer_word(p, "lemma"))
+        return 0;
     record->name = p->t.text;
     record->name_len = p->t.len;
     wff_lex(p);
@@ -130,7 +132,8 @@ static inline const char *wff_infer_rule(wff_parser *p, wff_infer_record *record
     if (!(record->conclusion = wff_infer_sequent(p))) return "expected sequent conclusion";
     if (record->kind == WFF_INFER_LEMMA)
         return wff_infer_at(p, ":=") && p->t.len == 2 && wff_infer_take(p, ":=")
-            ? NULL : "expected ':=' after lemma conclusion";
+                   ? NULL
+                   : "expected ':=' after lemma conclusion";
     return wff_infer_take(p, ";") ? NULL : "expected ';' after axiom conclusion";
 }
 
@@ -149,33 +152,34 @@ static inline wff_infer_error wff_infer_instruction(wff_parser *p, wff_infer_rec
         message = wff_infer_rule(p, &record);
     } else {
         record.kind = WFF_INFER_APPLY;
-        if (!wff_infer_name(p, &record)) message = "expected instruction or rule name";
+        if (!wff_infer_name(p, &record))
+            message = "expected instruction or rule name";
         else if (wff_take(p, WFF_LPAR) && !wff_take(p, WFF_RPAR) &&
                  (!wff_list(p, &record.arguments) || !wff_expect(p, WFF_RPAR)))
             message = "invalid rule arguments";
-        else if (!wff_infer_take(p, ";")) message = "expected ';' after rule application";
+        else if (!wff_infer_take(p, ";"))
+            message = "expected ';' after rule application";
     }
     if (message) {
-        size_t offset = p->error.kind == WFF_OK ? (size_t)(p->t.text - p->input)
-                                             : p->error.offset;
+        size_t offset = p->error.kind == WFF_OK ? (size_t)(p->t.text - p->input) : p->error.offset;
         return (wff_infer_error){WFF_INFER_ERR_SYNTAX, offset, message, p->error};
     }
     record.end = p->last;
     *out = record;
-    return (wff_infer_error){.kind=WFF_INFER_OK};
+    return (wff_infer_error){.kind = WFF_INFER_OK};
 }
 
 /* Read one instruction. On success end points just after the instruction.
    At EOF it points to input+len, and on error it is NULL. All offsets are
    relative to input. Keep input and arena alive while the record is in use. */
 static inline wff_infer_error wff_infer_read_instruction(const char *input, size_t len,
-        wff_node *arena, size_t cap, wff_infer_record *out, const char **end) {
-    wff_parser p = {.input = input, .s = input, .limit = input + len,
-                    .nodes = arena, .cap = cap};
+                                                         wff_node *arena, size_t cap,
+                                                         wff_infer_record *out, const char **end) {
+    wff_parser p = {.input = input, .s = input, .limit = input + len, .nodes = arena, .cap = cap};
     wff_lex(&p);
     if (p.t.kind == WFF_END) {
         if (end) *end = p.limit;
-        return (wff_infer_error){.kind=WFF_INFER_EOF};
+        return (wff_infer_error){.kind = WFF_INFER_EOF};
     }
     wff_infer_error error = wff_infer_instruction(&p, out);
     if (end) *end = error.kind == WFF_INFER_OK ? input + out->end : NULL;
@@ -186,24 +190,24 @@ static inline wff_infer_error wff_infer_read_instruction(const char *input, size
    and record, node and error offsets are relative to the file. On success
    count receives the number of records, including zero for an empty file.
    On failure count is zero. Keep input, arena and records alive while in use. */
-static inline wff_infer_error wff_infer_read_file(const char *input, size_t len,
-        wff_node *arena, size_t cap, wff_infer_record *records, size_t record_cap,
-        size_t *count) {
-    wff_parser p = {.input = input, .s = input, .limit = input + len,
-                    .nodes = arena, .cap = cap};
+static inline wff_infer_error wff_infer_read_file(const char *input, size_t len, wff_node *arena,
+                                                  size_t cap, wff_infer_record *records,
+                                                  size_t record_cap, size_t *count) {
+    wff_parser p = {.input = input, .s = input, .limit = input + len, .nodes = arena, .cap = cap};
     size_t n = 0;
     *count = 0;
     wff_lex(&p);
     while (p.t.kind != WFF_END) {
         if (n == record_cap)
-            return (wff_infer_error){.kind=WFF_INFER_ERR_RECORD_CAPACITY,
-                .offset=(size_t)(p.t.text - input), .message="insufficient record storage"};
+            return (wff_infer_error){.kind = WFF_INFER_ERR_RECORD_CAPACITY,
+                                     .offset = (size_t)(p.t.text - input),
+                                     .message = "insufficient record storage"};
         wff_infer_error error = wff_infer_instruction(&p, &records[n]);
         if (error.kind != WFF_INFER_OK) return error;
         ++n;
     }
     *count = n;
-    return (wff_infer_error){.kind=WFF_INFER_OK};
+    return (wff_infer_error){.kind = WFF_INFER_OK};
 }
 
 #endif
