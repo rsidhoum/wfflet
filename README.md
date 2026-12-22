@@ -36,6 +36,7 @@ and arena alive while using the AST. Node text slices carry a length.
 | `wffdimacs.h` | Propositional CNF encoding and DIMACS export |
 | `wfftptp.h` | TPTP/TSTP parsing |
 | `wffproof.h` | Wffproof record and argument parsing |
+| `wffinfer.h` | Wffinfer declarations and rule application parsing |
 
 ## Syntax
 
@@ -85,6 +86,27 @@ binding. Otherwise, the last top-level ASCII slash separates the
 replacement from its target. Thus `t[x -> a / b]` substitutes a quotient,
 and `t[(a -> b) / x]` substitutes an implication. Use commas for multiple
 bindings. `t[]` leaves `t` unchanged.
+
+## Inference scripts
+
+`wff_infer_read` reads one instruction into a caller-owned arena. Premises
+end with semicolons and `---` introduces the conclusion. A lemma declaration
+ends at `:=`. Each following rule application is a separate instruction.
+
+```text
+axiom id lambda A.
+---
+A |- A;
+
+lemma identity lambda A.
+---
+A |- A :=
+id(A);
+```
+
+Sequents and arguments use Wfflet syntax. For example, `rule({A, B}, C);`
+passes a context and a formula. Parameter types are optional. The reader
+leaves import resolution and inference to the caller.
 
 ## CLI
 

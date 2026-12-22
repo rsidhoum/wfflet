@@ -1,0 +1,185 @@
+/*
+MIT License
+
+Copyright (c) 2026 Romain Sidhoum
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+#ifndef WFF_INFER_H
+#define WFF_INFER_H
+
+#include "wfflet.h"
+
+/* Inference script syntax. Brackets below mean optional, and braces mean
+   repetition in this description. They are not literal block delimiters.
+
+   import "path";
+   axiom name [lambda parameter ...]. { sequent; } --- sequent;
+   lemma name [lambda parameter ...]. { sequent; } --- sequent :=
+   name [(argument, ...)];
+
+   A parameter is a name with an optional Wfflet type annotation.
+   Applications after a lemma are separate instructions. The reader does
+   not resolve imports, check rules, assign types, or track open goals. */
+typedef enum {
+    WFF_INFER_IMPORT, WFF_INFER_AXIOM, WFF_INFER_LEMMA, WFF_INFER_APPLY
+} wff_infer_kind;
+
+typedef struct {
+    wff_infer_kind kind;
+    const char *name;             /* Borrowed rule name or import path */
+    size_t name_len, start, end;
+    wff_node *parameters;         /* List of names with optional type_node */
+    wff_node *premises;           /* List of sequents in declaration order */
+    wff_node *conclusion;
+    wff_node *arguments;          /* List of Wfflet expressions */
+} wff_infer_record;
+
+typedef struct {
+    size_t offset;
+    const char *message;
+    wff_error syntax;
+} wff_infer_error;
+
+static inline int wff_infer_at(const wff_parser *p, const char *text) {
+    size_t len = strlen(text);
+    return len <= (size_t)(p->limit - p->t.text) &&
+           !memcmp(p->t.text, text, len);
+}
+
+static inline int wff_infer_word(const wff_parser *p, const char *word) {
+    return p->t.kind == WFF_NAME && p->t.len == strlen(word) &&
+           wff_infer_at(p, word);
+}
+
+static inline int wff_infer_take(wff_parser *p, const char *text) {
+    if (!wff_infer_at(p, text)) return 0;
+    p->s = p->t.text + strlen(text);
+    wff_lex(p);
+    return 1;
+}
+
+static inline int wff_infer_name(wff_parser *p, wff_infer_record *record) {
+    if (p->t.kind != WFF_NAME || wff_infer_word(p, "import") ||
+        wff_infer_word(p, "axiom") || wff_infer_word(p, "lemma")) return 0;
+    record->name = p->t.text;
+    record->name_len = p->t.len;
+    wff_lex(p);
+    return 1;
+}
+
+static inline const char *wff_infer_import(wff_parser *p, wff_infer_record *record) {
+    const char *start, *end;
+    if (!wff_infer_at(p, "\"")) return "expected quoted import path";
+    start = end = p->t.text + 1;
+    while (end < p->limit && *end && *end != '"' && *end != '\r' && *end != '\n')
+        ++end;
+    if (end == start || end == p->limit || *end != '"')
+        return "expected nonempty quoted import path";
+    record->name = start;
+    record->name_len = (size_t)(end - start);
+    p->s = end + 1;
+    wff_lex(p);
+    return wff_infer_take(p, ";") ? NULL : "expected ';' after import";
+}
+
+static inline wff_node *wff_infer_sequent(wff_parser *p) {
+    wff_node *n = wff_sequence(p, 1);
+    return n && n->kind == WFF_SEQUENT ? n : NULL;
+}
+
+static inline const char *wff_infer_rule(wff_parser *p, wff_infer_record *record) {
+    wff_node **tail = &record->parameters;
+    if (!wff_infer_name(p, record)) return "expected rule name";
+    if (wff_take(p, WFF_LAMBDA)) {
+        do {
+            if (p->t.kind != WFF_NAME) return "expected parameter name";
+            if (!(*tail = wff_new(p, WFF_NAME)) || !wff_binding(p, *tail))
+                return "invalid parameter";
+            (*tail)->end = p->last;
+            tail = &(*tail)->next;
+        } while (p->t.kind == WFF_NAME);
+    }
+    if (!wff_expect(p, WFF_DOT)) return "expected '.' after rule header";
+    tail = &record->premises;
+    while (!wff_infer_take(p, "---")) {
+        if (!(*tail = wff_infer_sequent(p))) return "expected sequent premise or '---'";
+        if (!wff_infer_take(p, ";")) return "expected ';' after premise";
+        tail = &(*tail)->next;
+    }
+    if (!(record->conclusion = wff_infer_sequent(p))) return "expected sequent conclusion";
+    if (record->kind == WFF_INFER_LEMMA)
+        return wff_infer_at(p, ":=") && p->t.len == 2 && wff_infer_take(p, ":=")
+            ? NULL : "expected ':=' after lemma conclusion";
+    return wff_infer_take(p, ";") ? NULL : "expected ';' after axiom conclusion";
+}
+
+/* Read one instruction. Return 1 on success, 0 at EOF, or -1 on error.
+   On success end points just after the instruction, at EOF to input+len,
+   and on error it is NULL. All offsets are relative to input. Keep input
+   and arena alive while the record is in use. The arena can be reused
+   after the record is consumed, including after a failed read. */
+static inline int wff_infer_read(const char *input, size_t len,
+                                 wff_node *arena, size_t cap, wff_infer_record *out,
+                                 const char **end, wff_infer_error *error) {
+    wff_parser p = {.input = input, .s = input, .limit = input + len,
+                    .nodes = arena, .cap = cap};
+    wff_infer_record record = {0};
+    const char *message = NULL;
+    if (end) *end = NULL;
+    if (error) *error = (wff_infer_error){0};
+    wff_lex(&p);
+    if (p.t.kind == WFF_END) {
+        if (end) *end = p.limit;
+        return 0;
+    }
+    record.start = (size_t)(p.t.text - input);
+    if (wff_infer_word(&p, "import")) {
+        record.kind = WFF_INFER_IMPORT;
+        wff_lex(&p);
+        message = wff_infer_import(&p, &record);
+    } else if (wff_infer_word(&p, "axiom") || wff_infer_word(&p, "lemma")) {
+        record.kind = wff_infer_word(&p, "axiom") ? WFF_INFER_AXIOM : WFF_INFER_LEMMA;
+        wff_lex(&p);
+        message = wff_infer_rule(&p, &record);
+    } else {
+        record.kind = WFF_INFER_APPLY;
+        if (!wff_infer_name(&p, &record)) message = "expected instruction or rule name";
+        else if (wff_take(&p, WFF_LPAR) && !wff_take(&p, WFF_RPAR) &&
+                 (!wff_list(&p, &record.arguments) || !wff_expect(&p, WFF_RPAR)))
+            message = "invalid rule arguments";
+        else if (!wff_infer_take(&p, ";")) message = "expected ';' after rule application";
+    }
+    if (message) {
+        if (error) {
+            size_t offset = p.error.kind == WFF_OK ? (size_t)(p.t.text - input)
+                                                 : p.error.offset;
+            *error = (wff_infer_error){offset, message, p.error};
+        }
+        return -1;
+    }
+    record.end = p.last;
+    *out = record;
+    if (end) *end = input + record.end;
+    return 1;
+}
+
+#endif
