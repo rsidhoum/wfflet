@@ -93,7 +93,9 @@ bindings. `t[]` leaves `t` unchanged.
 
 ## Inference scripts
 
-`wff_infer_read` reads one instruction into a caller-owned arena. Premises
+`wff_infer_read_instruction` reads one instruction into a caller-owned arena.
+`wff_infer_read_file` parses a complete in-memory file into a caller-owned
+record array and node arena. Premises
 end with semicolons and `---` introduces the conclusion. A lemma declaration
 ends at `:=`. Each following rule application is a separate instruction.
 
