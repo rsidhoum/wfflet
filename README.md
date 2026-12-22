@@ -185,12 +185,10 @@ list         = formula { "," formula } ;
 formula      = prefix { binary prefix } ;
 prefix       = "¬" formula
              | "−" formula
-             | ("∀" | "∃") declarations ["."] formula
              | application { "[" [bindings] "]" } ;
 application  = atom { "(" [list] ")" | whitespace atom } ;
-atom         = name | number | index | "(" formula ")"
-             | "ε" declaration ["."] formula
-             | "λ" declarations "." formula ;
+atom         = name | number | index | "(" formula ")" | binder ;
+binder       = ("∀" | "∃" | "ε" | "λ") declarations ["."] formula ;
 declaration  = [name] [":" type] ;
 declarations = declaration { name [":" type] } ;
 type         = (name | "(" type ")") ["→" type] ;
@@ -215,21 +213,24 @@ application > substitution > unary minus > ×/÷/mod > +/−
 All binary operators are left-associative, except implication and type arrows.
 A dotted binder consumes the remaining expression up to its enclosing delimiter.
 A dotless binder has the precedence of negation.
+Multiple declarations desugar into nested binders of the same kind.
 
 ```text
 forall x y. P x y
 forall f : int -> float x : int. P(f x)
 forall x P(x) or Q
 forall forall (P(#0, #1))
-eps x. P x
-(lambda x. x) y
+eps x y. P x y
+F forall x. P x
+F lambda x. P x
+(lambda x x) y
 P x[x -> y]
 P(x)[y / x]
 A, B |- C, D
 ```
 
 Multiple dotless bound variables require explicit types after the first.
-For anonymous dotless binders, use a parenthesized body or another quantifier/epsilon binder.
+For anonymous dotless binders, use a parenthesized body or another binder.
 
 ## Command-line tool
 

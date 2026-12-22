@@ -81,7 +81,7 @@ static inline void wff_print_expr(FILE *out, const wff_node *n, int min) {
     case WFF_FORALL: case WFF_EXISTS: case WFF_EPSILON: case WFF_LAMBDA:
         fputs(wff_spelling(n->kind), out);
         wff_print_binding(out, n);
-        while (n->kind != WFF_EPSILON && n->text && n->left->kind == n->kind &&
+        while (n->text && n->left->kind == n->kind &&
                n->left->text) {
             n = n->left; fputc(' ', out); wff_print_binding(out, n);
         }
@@ -257,7 +257,7 @@ static inline void wff_math_expr(FILE *out,const wff_node *n,int min,wff_math_st
     case WFF_FORALL: case WFF_EXISTS: case WFF_EPSILON: case WFF_LAMBDA:
         fprintf(out,"%s ",wff_math_symbol(n->kind,style));
         wff_math_binder(out,n,style);
-        while (n->kind!=WFF_EPSILON && n->text && n->left->kind==n->kind && n->left->text) {
+        while (n->text && n->left->kind==n->kind && n->left->text) {
             n=n->left; fputs(style==WFF_MATH_LATEX ? "\\," : " ",out);
             wff_math_binder(out,n,style);
         }

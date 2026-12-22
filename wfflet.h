@@ -249,7 +249,7 @@ static inline wff_node *wff_bound(wff_parser *p) {
     wff_lex(p);
     if (n->kind != WFF_NOT) {
         if (!wff_binding(p, b)) return NULL;
-        if (b->text && n->kind != WFF_EPSILON) {
+        if (b->text) {
             wff_parser look = *p;
             while (look.t.kind == WFF_NAME && wff_binding(&look, NULL)) {}
             dotted = look.t.kind == WFF_DOT;
@@ -266,12 +266,10 @@ static inline wff_node *wff_bound(wff_parser *p) {
             }
         }
         dotted = wff_take(p, WFF_DOT);
-        if (n->kind == WFF_LAMBDA && !dotted) return wff_fail(p, WFF_ERR_EXPECTED, WFF_DOT);
         /* A dotless anonymous binder needs a parenthesized body or another
            binder; an identifier always starts a named binder. */
         if (!b->text && !dotted && p->t.kind != WFF_LPAR &&
-            p->t.kind != WFF_FORALL && p->t.kind != WFF_EXISTS &&
-            p->t.kind != WFF_EPSILON) return wff_fail(p, WFF_ERR_EXPECTED, WFF_DOT);
+            !wff_is_binder(p->t.kind)) return wff_fail(p, WFF_ERR_EXPECTED, WFF_DOT);
     }
     if (!(b->left = wff_expr(p, dotted ? 0 : WFF_PREC_PREFIX))) return NULL;
     for (wff_node *a = n; ; a = a->left) {
@@ -282,7 +280,7 @@ static inline wff_node *wff_bound(wff_parser *p) {
 }
 static inline int wff_atom_start(wff_kind k) {
     return k == WFF_NAME || k == WFF_INDEX || k == WFF_NUMBER ||
-           k == WFF_LPAR || k == WFF_EPSILON || k == WFF_LAMBDA;
+           k == WFF_LPAR || wff_is_binder(k);
 }
 /* All calls have the same representation, including computed heads. */
 static inline wff_node *wff_call(wff_parser *p, wff_node *head) {
@@ -307,7 +305,7 @@ static inline int wff_list(wff_parser *p, wff_node **tail) {
 static inline wff_node *wff_atom(wff_parser *p, int spaced_call) {
     wff_token t = p->t;
     wff_node *n;
-    if (t.kind == WFF_EPSILON || t.kind == WFF_LAMBDA) return wff_bound(p);
+    if (wff_is_binder(t.kind)) return wff_bound(p);
     if (!wff_atom_start(t.kind)) return wff_fail(p, WFF_ERR_TOKEN, WFF_BAD);
     if (wff_take(p, WFF_LPAR)) {
         if (!(n = wff_expr(p, 0)) || !wff_expect(p, WFF_RPAR)) return NULL;
@@ -384,7 +382,7 @@ static inline wff_node *wff_postfix(wff_parser *p, wff_node *n) {
 static inline wff_node *wff_prefix(wff_parser *p) {
     wff_kind k = p->t.kind;
     wff_node *n;
-    if (k == WFF_NOT || k == WFF_FORALL || k == WFF_EXISTS) return wff_bound(p);
+    if (k == WFF_NOT) return wff_bound(p);
     if (k == WFF_SUB) {
         if (!(n = wff_new(p, WFF_NEG))) return NULL;
         wff_lex(p);
@@ -420,7 +418,7 @@ static inline wff_node *wff_expr(wff_parser *p, int min) {
     return a;
 }
 static inline int wff_expr_start(wff_kind k) {
-    return wff_atom_start(k) || k == WFF_SUB || k == WFF_NOT || k == WFF_FORALL || k == WFF_EXISTS;
+    return wff_atom_start(k) || k == WFF_SUB || k == WFF_NOT;
 }
 static inline wff_node *wff_root(wff_parser *p, int prefix) {
     wff_node *a = NULL, *n, **tail = &a;
