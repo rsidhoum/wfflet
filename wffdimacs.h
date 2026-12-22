@@ -33,8 +33,9 @@ SOFTWARE.
 /* Allocation-free propositional Tseitin encoding.
  * Call wff_cnf_requirements(left,right,&sizes), supply arrays of at least
  * those lengths in wff_cnf, then call wff_cnf_encode(left,right,&cnf).
- * The two lists denote a conjunction of left formulas and negated right
- * formulas (i.e. a sequent counterexample). For a single formula pass
+ * Each side is a context expression (a comma tree, WFF_EMPTY, or a single
+ * formula); legacy next-linked lists are also accepted. They denote a
+ * conjunction of left formulas and negated right formulas (a counterexample). For a single formula pass
  * (formula,NULL) for SAT, or (NULL,formula) for a validity test.
  * Only propositional connectives and truth constants are interpreted.
  * All other nodes are opaque, structurally compared atoms. Normalize or
@@ -90,11 +91,22 @@ static inline int wff_cnf_measure(const wff_node *n,size_t *count) {
     return wff_cnf_measure(n->left,count) &&
            (n->kind==WFF_NOT || wff_cnf_measure(n->right,count));
 }
+/* Comma and empty are interpreted only at a context boundary, not inside
+ * an arbitrary formula/opaque atom. next-linked lists remain supported. */
+static inline int wff_cnf_measure_context(const wff_node *n,size_t *count) {
+    for (;n;n=n->next) {
+        if (n->kind==WFF_EMPTY) continue;
+        if (n->kind==WFF_COMMA) {
+            if (!wff_cnf_measure_context(n->left,count) ||
+                !wff_cnf_measure_context(n->right,count)) return 0;
+        } else if (!wff_cnf_measure(n,count)) return 0;
+    }
+    return 1;
+}
 static inline int wff_cnf_requirements(const wff_node *l,const wff_node *r,
                                       wff_cnf_sizes *out) {
     size_t n=0;
-    for (;l;l=l->next) if (!wff_cnf_measure(l,&n)) return 0;
-    for (;r;r=r->next) if (!wff_cnf_measure(r,&n)) return 0;
+    if (!wff_cnf_measure_context(l,&n) || !wff_cnf_measure_context(r,&n)) return 0;
     *out=(wff_cnf_sizes){n+1,2*n+1,5*n+1,n+1};
     return out->atoms<=SIZE_MAX/sizeof(wff_cnf_atom) &&
            out->gates<=SIZE_MAX/sizeof(wff_cnf_gate) &&
@@ -177,6 +189,16 @@ static inline int wff_cnf_literal(wff_cnf *s,const wff_node *n) {
     return wff_cnf_gate_get(s,n->kind,a,b);
 }
 
+static inline void wff_cnf_assert_context(wff_cnf *s,const wff_node *n,int sign) {
+    for (;n;n=n->next) {
+        if (n->kind==WFF_EMPTY) continue;
+        if (n->kind==WFF_COMMA) {
+            wff_cnf_assert_context(s,n->left,sign);
+            wff_cnf_assert_context(s,n->right,sign);
+        } else wff_cnf_clause_add(s,sign*wff_cnf_literal(s,n),0,0);
+    }
+}
+
 static inline int wff_cnf_encode(const wff_node *l,const wff_node *r,wff_cnf *s) {
     wff_cnf_sizes need;
     s->count=s->nclauses=0; s->vars=0;
@@ -188,8 +210,8 @@ static inline int wff_cnf_encode(const wff_node *l,const wff_node *r,wff_cnf *s)
     memset(s->gates,0,s->gate_cap*sizeof *s->gates);
     s->vars=1;
     wff_cnf_clause_add(s,1,0,0);
-    for (;l;l=l->next) wff_cnf_clause_add(s,wff_cnf_literal(s,l),0,0);
-    for (;r;r=r->next) wff_cnf_clause_add(s,-wff_cnf_literal(s,r),0,0);
+    wff_cnf_assert_context(s,l,1);
+    wff_cnf_assert_context(s,r,-1);
     return 1;
 }
 

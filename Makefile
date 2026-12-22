@@ -1,9 +1,9 @@
 CFLAGS = -std=c99 -Wall -Wextra -pedantic -O2 -I.
 
 .PHONY: all examples clean
-all: wfflet examples
+src/all: src/wfflet src/wffinfer examples
 
-wfflet: src/wfflet
+src/wfflet: src/wfflet.c
 
 examples: examples/dimacs examples/parse examples/prefix
 

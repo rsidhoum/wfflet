@@ -80,7 +80,7 @@ Each `wff_node` has the following fields:
 | Application | Function head | Argument list |
 | Substitution | Expression | Binding list |
 | Substitution binding | Target | Replacement |
-| Sequent | Antecedent list | Succedent list |
+| Empty expression (`WFF_EMPTY`) | — | — |
 
 ### Errors
 
@@ -184,34 +184,34 @@ ASCII and Unicode notation can be freely mixed. Common spellings:
 Simplified EBNF:
 
 ```ebnf
-input        = formula | [list] "⊢" [list] ;
-list         = formula { "," formula } ;
-formula      = prefix { binary prefix } ;
-prefix       = "¬" formula
-             | "−" formula
+input        = expression ;
+expression   = prefix { binary prefix } ;
+prefix       = "¬" expression
+             | "−" expression
              | application { "[" [bindings] "]" } ;
-application  = atom { "(" [list] ")" | whitespace atom } ;
-atom         = name | number | index | "(" formula ")" | binder ;
-binder       = ("∀" | "∃" | "ε" | "λ") declarations ["."] formula ;
+application  = atom { "(" [arguments] ")" | whitespace atom } ;
+arguments    = expression { "," expression } ;
+atom         = name | number | index | "(" [expression] ")" | binder ;
+binder       = ("∀" | "∃" | "ε" | "λ") declarations ["."] expression ;
 declaration  = [name] [":" type] ;
 declarations = declaration { name [":" type] } ;
 type         = (name | "(" type ")") ["→" type] ;
 bindings     = binding { "," binding } ;
-binding      = target (":=" | "↦" | "→") formula
-             | formula "/" target ;
+binding      = target (":=" | "↦" | "→") expression
+             | expression "/" target ;
 target       = name | index ;
 number       = digit {digit} ;
 index        = "#" number ;
 binary       = "=" | "≠" | "<" | "≤" | ">" | "≥"
              | "+" | "−" | "×" | "÷" | "mod"
-             | "∧" | "⊕" | "∨" | "→" | "↔" ;
+             | "∧" | "⊕" | "∨" | "→" | "↔" | "," | "⊢" ;
 ```
 
 Precedence, strongest to weakest:
 
 ```text
 application > substitution > unary minus > ×/÷/mod > +/−
-    > =/≠/</≤/>/≥ > ¬/dotless binders > ∧ > ⊕ > ∨ > → > ↔
+    > =/≠/</≤/>/≥ > ¬/dotless binders > ∧ > ⊕ > ∨ > → > ↔ > , > ⊢
 ```
 
 All binary operators are left-associative, except implication and type arrows.
@@ -231,6 +231,12 @@ F lambda x. P x
 P x[x -> y]
 P(x)[y / x]
 A, B |- C, D
+|- A
+A |-
+|-
+lambda g a. (g, a |- a)
+forall P. (|- forall x. P(x))
+f((A, B), (C |- D))
 ```
 
 Multiple dotless bound variables require explicit types after the first.
@@ -287,7 +293,6 @@ Run `make` to build the examples:
 - `wff_atom`, `wff_prefix`, `wff_bound`: atoms, applications, binders.
 - `wff_postfix`: explicit substitutions.
 - `wff_expr`: precedence-climbing parser.
-- `wff_root`: top-level formulas and sequents.
 - `wff_new`: arena allocation.
 
 Add aliases to the operator table. To add an infix operator, add a kind and a table entry with its precedence and associativity.

@@ -61,7 +61,7 @@ static inline int wff_print_precedence(const wff_node *n) {
 static inline void wff_print_expr(FILE *out, const wff_node *n, int min);
 static inline void wff_print_list(FILE *out, const wff_node *n) {
     for (; n; n = n->next) {
-        wff_print_expr(out, n, 0);
+        wff_print_expr(out, n, WFF_PREC_COMMA + 1);
         if (n->next) fputs(", ", out);
     }
 }
@@ -90,17 +90,27 @@ static inline void wff_print_expr(FILE *out, const wff_node *n, int min) {
         break;
     case WFF_NOT: case WFF_NEG:
         fputs(wff_spelling(n->kind), out); wff_print_expr(out, n->left, prec); break;
+    case WFF_EMPTY:
+        fputs("()", out); break;
     case WFF_SEQUENT:
-        wff_print_list(out, n->left);
-        if (n->left) fputc(' ', out);
+        if (n->left->kind != WFF_EMPTY) {
+            wff_print_expr(out, n->left, prec); fputc(' ', out);
+        }
         fputs(wff_spelling(n->kind), out);
-        if (n->right) { fputc(' ', out); wff_print_list(out, n->right); }
+        if (n->right->kind != WFF_EMPTY) {
+            fputc(' ', out); wff_print_expr(out, n->right, prec + 1);
+        }
+        break;
+    case WFF_COMMA:
+        wff_print_expr(out, n->left, prec);
+        fputs(", ", out);
+        wff_print_expr(out, n->right, prec + 1);
         break;
     case WFF_SUBST:
         wff_print_expr(out, n->left, WFF_PREC_SUBST); fputc('[', out);
         for (a = n->right; a; a = a->next) {
             wff_print_expr(out, a->left, 0); fputs(" := ", out);
-            wff_print_expr(out, a->right, 0);
+            wff_print_expr(out, a->right, WFF_PREC_COMMA + 1);
             if (a->next) fputs(", ", out);
         }
         fputc(']', out); break;
@@ -230,7 +240,7 @@ static inline void wff_math_binder(FILE *out,const wff_node *n,wff_math_style st
 }
 static inline void wff_math_list(FILE *out,const wff_node *n,wff_math_style style, int wrap) {
     for (;n;n=n->next) {
-        wff_math_expr(out,n,0,style, wrap);
+        wff_math_expr(out,n,WFF_PREC_COMMA + 1,style, wrap);
         if (n->next) fputs(style==WFF_MATH_LATEX && wrap ? ",\\allowbreak{} " : ", ",out);
     }
 }
@@ -266,16 +276,27 @@ static inline void wff_math_expr(FILE *out,const wff_node *n,int min,wff_math_st
     case WFF_NOT: case WFF_NEG:
         fprintf(out,"%s ",wff_math_symbol(n->kind,style));
         wff_math_expr(out,n->left,prec,style, wrap); break;
+    case WFF_EMPTY:
+        fputs("()", out); break;
     case WFF_SEQUENT:
-        wff_math_list(out,n->left,style, wrap);
-        fprintf(out,"%s%s%s",n->left ? " " : "",wff_math_symbol(n->kind,style),n->right ? " " : "");
-        wff_math_list(out,n->right,style, wrap); break;
+        if (n->left->kind != WFF_EMPTY) {
+            wff_math_expr(out,n->left,prec,style,wrap); fputc(' ',out);
+        }
+        fputs(wff_math_symbol(n->kind,style),out);
+        if (n->right->kind != WFF_EMPTY) {
+            fputc(' ',out); wff_math_expr(out,n->right,prec + 1,style,wrap);
+        }
+        break;
+    case WFF_COMMA:
+        wff_math_expr(out,n->left,prec,style,wrap);
+        fputs(style==WFF_MATH_LATEX && wrap ? ",\\allowbreak{} " : ", ",out);
+        wff_math_expr(out,n->right,prec + 1,style,wrap); break;
     case WFF_SUBST:
         wff_math_expr(out,n->left,WFF_PREC_SUBST,style, wrap); fputc('[',out);
         for (const wff_node *b=n->right;b;b=b->next) {
             wff_math_expr(out,b->left,0,style, wrap);
             fputs(style==WFF_MATH_LATEX ? " \\mathrel{:=} " : " := ",out);
-            wff_math_expr(out,b->right,0,style, wrap);
+            wff_math_expr(out,b->right,WFF_PREC_COMMA + 1,style, wrap);
             if (b->next) fputs(", ",out);
         }
         fputc(']',out); break;

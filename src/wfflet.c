@@ -135,11 +135,11 @@ static N *map_list(C *n, size_t d, const void *ctx, rewrite f) {
 }
 static N *children(C *n, size_t d, const void *ctx, rewrite f) {
     N *r=copy(n);
-    if (n->left) {
-        if (n->kind==WFF_SEQUENT) r->left=map_list(n->left,d,ctx,f);
-        else r->left=f(n->left,d+wff_is_binder(n->kind),ctx);
+    if (n->left) r->left=f(n->left,d+wff_is_binder(n->kind),ctx);
+    if (n->right) {
+        if (n->kind==WFF_CALL || n->kind==WFF_SUBST) r->right=map_list(n->right,d,ctx,f);
+        else r->right=f(n->right,d,ctx);
     }
-    if (n->right) r->right=map_list(n->right,d,ctx,f);
     if (r->kind==WFF_CALL) return apply(r->left,r->right);
     return r;
 }
@@ -320,12 +320,10 @@ static int admissible(C *var,C *t,const rule *s) {
         size_t d=q->depth; q=q->next;
         if (n->kind==WFF_NAME && same_text(n,var)) return 0;
         if (n->kind==WFF_INDEX && idx(n)>=d) return 0;
-        if (n->left) {
-            if (n->kind==WFF_SEQUENT)
-                for (C *a=n->left;a;a=a->next) push(&q,a,NULL,d);
-            else push(&q,n->left,NULL,d+wff_is_binder(n->kind));
-        }
-        for (C *a=n->right;a;a=a->next) push(&q,a,NULL,d);
+        if (n->left) push(&q,n->left,NULL,d+wff_is_binder(n->kind));
+        if (n->kind==WFF_CALL || n->kind==WFF_SUBST) {
+            for (C *a=n->right;a;a=a->next) push(&q,a,NULL,d);
+        } else if (n->right) push(&q,n->right,NULL,d);
     }
     return 1;
 }
@@ -466,8 +464,8 @@ static int satisfiable(sat *s) {
 }
 static void output(C *n) { wff_print(stdout,n); putchar('\n'); }
 static void pair(C *n,C **a,C **b) {
-    if (n->kind!=WFF_SEQUENT || !n->left || !n->right ||
-        n->left->next || n->right->next) die("expected exactly two expressions: A |- B");
+    if (n->kind!=WFF_SEQUENT || !n->left || !n->right)
+        die("expected exactly two expressions: A |- B");
     *a=n->left; *b=n->right;
 }
 
@@ -495,7 +493,7 @@ typedef struct scope {
 
 typedef struct {
     wff_node *arena;
-    ty **bound, *types, *formula, *bad_a, *bad_b;
+    ty **bound, *types, *formula, *context, *bad_a, *bad_b;
     symbol *symbols;
     const char *error;
     const wff_node *where;
@@ -607,6 +605,18 @@ static ty *symbol_type(checker *c, const wff_node *n) {
     return s->type = fresh(c, NULL, 0);
 }
 
+static ty *infer(checker *c, const wff_node *n, const scope *e);
+/* At a context boundary a single formula is a singleton context. A ctx
+ * parameter, a comma tree and the empty expression already denote contexts.
+ * This is a type-checker convention, not a parser restriction. */
+static int infer_context(checker *c, const wff_node *n, const scope *e) {
+    ty *t=infer(c,n,e);
+    if (!t) return 0;
+    t=representative(t);
+    if (!t->domain && equal(t->tag,t->len,"ctx",3)) return 1;
+    return unify(c,t,c->formula);
+}
+
 static ty *infer(checker *c, const wff_node *n, const scope *e) {
     const scope *v;
     const wff_node *a;
@@ -644,8 +654,11 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
         if (!unify(c, infer(c, n->left, &b), c->formula)) return NULL;
         return n->kind == WFF_EPSILON ? b.type : c->formula;
     }
-    case WFF_SEQUENT:
-        return fail(c, "expected a formula or term, not a sequent", n);
+    case WFF_EMPTY:
+        return c->context;
+    case WFF_COMMA: case WFF_SEQUENT:
+        if (!infer_context(c,n->left,e) || !infer_context(c,n->right,e)) return NULL;
+        return n->kind==WFF_COMMA ? c->context : c->formula;
     case WFF_SUBST:
         if (!(t = infer(c, n->left, e))) return NULL;
         for (a = n->right; a; a = a->next) {
@@ -733,7 +746,8 @@ static int check(const char *input, size_t len, wff_node *arena, wff_node *root)
         fputs("Out of memory\n", stdout); return 1;
     }
     c.formula = fresh(&c, NULL, 0);
-    t = c.formula ? infer(&c, root, NULL) : NULL;
+    c.context = fresh(&c, "ctx", 3);
+    t = c.formula && c.context ? infer(&c, root, NULL) : NULL;
     if (!t) {
         fprintf(stdout, "Type error: %s", c.error ? c.error : "unknown error");
         if (c.where && c.where->text) {
@@ -809,7 +823,15 @@ static int locally_closed(C *n,size_t depth) {
     }
     return 1;
 }
+static int proof_has_context_syntax(C *n) {
+    for (;n;n=n->next) {
+        if (n->kind==WFF_SEQUENT || n->kind==WFF_COMMA || n->kind==WFF_EMPTY ||
+            proof_has_context_syntax(n->left) || proof_has_context_syntax(n->right)) return 1;
+    }
+    return 0;
+}
 static N *proof_norm(proof *p,C *n) {
+    if (proof_has_context_syntax(n)) die("the formula checker does not support context expressions or sequents");
     N *r=subst(db(n,0,NULL),0,NULL);
     if (p->defs) r=replace(r,0,p->defs);
     r=beta(r);
@@ -1221,6 +1243,14 @@ static N *tptp_convert_list(const tptp_node *a) {
     for (;a;a=a->next) { *tail=tptp_convert(a); tail=&(*tail)->next; }
     return l;
 }
+/* Turn a TPTP formula list into an ordinary left-associated comma tree. */
+static N *context_tree(C *list) {
+    N *r;
+    if (!list) return node(WFF_EMPTY,NULL,NULL);
+    r=copy(list);
+    for (list=list->next;list;list=list->next) r=node(WFF_COMMA,r,copy(list));
+    return r;
+}
 static N *tptp_convert(const tptp_node *n) {
     N *r,*l,*b;
     wff_kind k;
@@ -1262,7 +1292,8 @@ static N *tptp_convert(const tptp_node *n) {
         return node(WFF_NOT,node(k,tptp_convert(n->left),tptp_convert(n->right)),NULL);
     case TPTP_SEQUENT:
         if (n->left->kind!=TPTP_LIST || n->right->kind!=TPTP_LIST) die("expected TPTP sequent lists");
-        return node(WFF_SEQUENT,tptp_convert_list(n->left->left),tptp_convert_list(n->right->left));
+        return node(WFF_SEQUENT,context_tree(tptp_convert_list(n->left->left)),
+                               context_tree(tptp_convert_list(n->right->left)));
     case TPTP_IFF: k=WFF_IFF; break;
     case TPTP_XOR: k=WFF_XOR; break;
     case TPTP_IMPL: k=WFF_IMPL; break;
@@ -1440,7 +1471,7 @@ static int execute(command cmd,N *root,N *arena,const char *input,size_t len) {
         putchar('[');
         for (rule *v=s;v;v=v->next) {
             wff_print(stdout,v->var); fputs(" := ",stdout);
-            wff_print(stdout,pretty(resolve(v->value,0,s)));
+            wff_print_expr(stdout,pretty(resolve(v->value,0,s)),WFF_PREC_COMMA + 1);
             if (v->next) fputs(", ",stdout);
         }
         puts("]"); break;
