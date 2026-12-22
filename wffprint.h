@@ -62,7 +62,7 @@ static inline int wff_print_precedence(const wff_node *n) {
 static inline void wff_print_text(FILE *out, const wff_node *n, int min, int ascii);
 static inline void wff_print_list(FILE *out, const wff_node *n, int ascii) {
     for (; n; n = n->next) {
-        wff_print_text(out, n, WFF_PREC_SEQUENT + 1, ascii);
+        wff_print_text(out, n, n->kind == WFF_SEQUENT ? WFF_PREC_SEQUENT + 1 : 0, ascii);
         if (n->next) fputs(", ", out);
     }
 }
@@ -248,7 +248,7 @@ static inline void wff_math_binder(FILE *out,const wff_node *n,wff_math_style st
 }
 static inline void wff_math_list(FILE *out,const wff_node *n,wff_math_style style, int wrap) {
     for (;n;n=n->next) {
-        wff_math_expr(out,n,WFF_PREC_SEQUENT + 1,style, wrap);
+        wff_math_expr(out,n,n->kind==WFF_SEQUENT ? WFF_PREC_SEQUENT + 1 : 0,style, wrap);
         if (n->next) fputs(style==WFF_MATH_LATEX && wrap ? ",\\allowbreak{} " : ", ",out);
     }
 }

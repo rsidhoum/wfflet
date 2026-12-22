@@ -136,20 +136,29 @@ static N *children(C *n, size_t d, const void *ctx, rewrite f) {
 typedef struct env { C *name; const struct env *up; } env;
 
 /* Named or mixed syntax -> locally nameless. */
-static N *db(C *n, size_t depth, const void *ctx) {
-    const env *e=ctx;
+typedef struct { const env *scope; int keep_names; } db_context;
+
+static N *to_debruijn(C *n, size_t depth, const void *ctx) {
+    const db_context *options=ctx;
+    const env *e=options->scope;
     if (n->kind==WFF_NAME) {
         size_t i=0;
         for (;e;e=e->up,i++)
             if (e->name->text && wff_same_text(n,e->name)) return index_node(i);
     }
     if (wff_is_binder(n->kind)) {
-        env s={n,ctx};
-        N *r=copy(n); r->text=NULL; r->len=0;
-        r->left=db(n->left,depth+1,&s);
+        env scope={n,e};
+        db_context child={&scope,options->keep_names};
+        N *r=copy(n);
+        if (!options->keep_names) { r->text=NULL; r->len=0; }
+        r->left=to_debruijn(n->left,depth+1,&child);
         return r;
     }
-    return children(n,depth,ctx,db);
+    return children(n,depth,ctx,to_debruijn);
+}
+static N *db(C *n, int keep_names) {
+    db_context options={NULL,keep_names};
+    return to_debruijn(n,0,&options);
 }
 static int has_name(C *n, C *name) {
     for (;n;n=n->next)
@@ -158,6 +167,11 @@ static int has_name(C *n, C *name) {
     return 0;
 }
 typedef struct { C *root; const env *e; } naming;
+static int name_taken(const naming *c, C *name) {
+    for (const env *e=c->e;e;e=e->up)
+        if (wff_same_text(e->name,name)) return 1;
+    return has_name(c->root,name);
+}
 static N *named(C *n, size_t depth, const void *ctx) {
     const naming *c=ctx;
     if (n->kind==WFF_INDEX) {
@@ -167,12 +181,20 @@ static N *named(C *n, size_t depth, const void *ctx) {
         if (e) return copy(e->name);
     }
     if (wff_is_binder(n->kind)) {
-        N *r=copy(n), *name;
-        char b[64];
-        do {
-            size_t len=(size_t)snprintf(b,sizeof b,"_v%zu",serial++);
-            name=leaf(WFF_NAME,b,len);
-        } while (has_name(c->root,name));
+        N *r=copy(n);
+        N *name;
+        if (n->text && !name_taken(c,n)) {
+            name=leaf(WFF_NAME,n->text,n->len);
+        } else {
+            const char letters[]="xyz";
+            char b[64];
+            do {
+                size_t i=serial++, len=1;
+                b[0]=letters[i%3];
+                if (i>=3) len+=(size_t)snprintf(b+1,sizeof b-1,"%zu",i/3);
+                name=leaf(WFF_NAME,b,len);
+            } while (name_taken(c,name));
+        }
         env s={name,c->e};
         naming child={c->root,&s};
         r->text=name->text; r->len=name->len;
@@ -255,7 +277,7 @@ static N *beta(C *n) {
         n=r;
     }
 }
-static N *norm(C *n) { return beta(subst(db(n,0,NULL),0,NULL)); }
+static N *norm(C *n) { return beta(subst(db(n,0),0,NULL)); }
 
 /* Translate quantifiers into epsilon terms in the same representation. */
 static N *epsilon(C *n,size_t d,const void *ctx) {
@@ -679,15 +701,15 @@ static int execute(command cmd,N *root,N *arena,size_t len) {
     switch (cmd) {
     case PRINT: output(root); break;
     case ASCII: wff_print_ascii(stdout,root); putchar('\n'); break;
-    case DB: output(db(root,0,NULL)); break;
-    case NAMED: output(pretty(db(root,0,NULL))); break;
-    case SUBST: output(pretty(subst(db(root,0,NULL),0,NULL))); break;
-    case BETA: output(pretty(beta(db(root,0,NULL)))); break;
+    case DB: output(db(root,0)); break;
+    case NAMED: output(pretty(db(root,0))); break;
+    case SUBST: output(pretty(subst(db(root,0),0,NULL))); break;
+    case BETA: output(pretty(beta(db(root,0)))); break;
     case NORM: output(pretty(norm(root))); break;
-    case EPS: output(pretty(epsilon(norm(root),0,NULL))); break;
+    case EPS: output(pretty(epsilon(beta(subst(db(root,1),0,NULL)),0,NULL))); break;
     case ALPHA:
         pair(root,&a,&b);
-        if (!wff_same(db(a,0,NULL),db(b,0,NULL))) { puts("no"); return 1; }
+        if (!wff_same(db(a,0),db(b,0))) { puts("no"); return 1; }
         puts("yes"); break;
     case EQUAL:
         pair(root,&a,&b);
