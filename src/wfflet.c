@@ -764,7 +764,8 @@ static void math_inline(FILE *out,C *n,wff_math_style style) {
 
 /* Wfflet certificate format:
  * let NAME = term;
- * NUMBER: formula @ rule(arguments);
+ * NUMBER: formula or sequent @ rule(arguments);
+ * The built-in checker below handles formula refutations only.
  * Percent comments (including SZS) are ignored. One refutation per file.
  * Input statements are trusted here, not compared against a TPTP file.
  */
@@ -835,6 +836,7 @@ static void proof_def(proof *p,const wffproof_record *r) {
         if (has_name(b->right,name)) die("forward let reference or name capture");
     }
     N *original=proof_parse(r->formula,0);
+    if (original->kind==WFF_SEQUENT) die("the formula checker does not support sequent definitions");
     N *value=proof_norm(p,original);
     if (has_name(value,name)) die("recursive let definition");
     N *b=node(WFF_BINDING,name,value);
@@ -860,6 +862,7 @@ static void proof_statement(proof *p,const wffproof_record *r) {
     proof_step_id=id;
     if (proof_find(p,id)) die("duplicate proof step number");
     N *original=proof_parse(r->formula,0);
+    if (original->kind==WFF_SEQUENT) die("the formula checker does not support sequent inferences");
     N *f=proof_norm(p,original);
     char *rule=proof_string(r->rule), *annotation=proof_string(r->annotation);
     int is_conjecture=!strcmp(rule,"conjecture");

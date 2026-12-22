@@ -115,15 +115,11 @@ static inline int wffproof_read(const char *input, size_t len, wffproof_record *
     if (end) *end = stop+1;
     return 1;
 }
-/* Parse a record's formula or definition name. No sequents in a proof step. */
+/* Parse a record's expression (formula, term, sequent, or definition name).
+   The proof checker determines which expressions its calculus permits. */
 static inline wff_node *wffproof_expr(wffproof_slice s, wff_node *arena, size_t cap,
                                      wff_error *error) {
-    wff_node *n = wff_parse(s.text,s.len,arena,cap,NULL,error);
-    if (n && n->kind == WFF_SEQUENT) {
-        if (error) *error = (wff_error){WFF_ERR_TOKEN,n->start,WFF_SEQUENT,WFF_BAD};
-        return NULL;
-    }
-    return n;
+    return wff_parse(s.text,s.len,arena,cap,NULL,error);
 }
 /* Parse rule arguments as a linked list; source offsets are relative to args.
    Empty arguments return NULL with WFF_OK. Input labels are opaque slices:

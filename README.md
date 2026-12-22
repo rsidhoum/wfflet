@@ -142,9 +142,13 @@ Does not expand includes or perform semantic validation.
 ### Proof format (`wffproof.h`)
 
 - `wffproof_read`: read a definition or proof step.
-- `wffproof_expr`: parse a formula from a record.
+- `wffproof_expr`: parse a formula, term or sequent from a record.
 - `wffproof_arguments`: parse rule arguments.
 - `wffproof_strip_comments`: remove `%` comments in place.
+
+The `proof` command can parse and print sequent-based proof records.
+The built-in `check` command still verifies formula refutations only;
+sequent inference rules require a suitable checker.
 
 See the individual headers for detailed API documentation.
 
