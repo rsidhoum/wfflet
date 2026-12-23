@@ -73,6 +73,8 @@ typedef enum {
     WFF_CONTEXT,
     WFF_LBRACE,
     WFF_RBRACE,
+    WFF_LET,
+    WFF_IN,
     WFF_KIND_COUNT
 } wff_kind;
 
@@ -202,6 +204,8 @@ static const wff_operator wff_operators[WFF_KIND_COUNT] = {
     [WFF_LBRACE] = {0, 0, (const char *const[]){"{", NULL}},
     [WFF_RBRACE] = {0, 0, (const char *const[]){"}", NULL}},
     [WFF_ASSIGN] = {0, 0, (const char *const[]){"↦", ":=", "<-", NULL}},
+    [WFF_LET] = {0, 0, (const char *const[]){"let", NULL}},
+    [WFF_IN] = {0, 0, (const char *const[]){"in", NULL}},
 };
 
 /* Public syntax helpers */
@@ -461,7 +465,7 @@ static inline wff_node *wff_bound(wff_parser *p) {
 }
 static inline int wff_atom_start(wff_kind k) {
     return k == WFF_NAME || k == WFF_INDEX || k == WFF_NUMBER || k == WFF_LPAR || k == WFF_LBRACE ||
-           wff_is_binder(k);
+           k == WFF_LET || wff_is_binder(k);
 }
 /* All calls have the same representation, including computed heads. */
 static inline wff_node *wff_call(wff_parser *p, wff_node *head) {
@@ -486,10 +490,34 @@ static inline wff_node **wff_list(wff_parser *p, wff_node **tail) {
     } while (wff_take(p, WFF_COMMA));
     return tail;
 }
+/* let x = value in body is an application of lambda x. body to value. */
+static inline wff_node *wff_let(wff_parser *p) {
+    wff_node *lambda = wff_new(p, WFF_LAMBDA), *value, *call;
+    if (!lambda) return NULL;
+    wff_lex(p);
+    if (p->t.kind != WFF_NAME) return wff_fail(p, WFF_ERR_EXPECTED, WFF_NAME);
+    if (!wff_binding(p, lambda) || !wff_expect(p, WFF_EQ) ||
+        !(value = wff_expr(p, 0)) || !wff_expect(p, WFF_IN))
+        return NULL;
+
+    lambda->right = p->scope;
+    p->scope = lambda;
+    lambda->left = wff_expr(p, 0);
+    p->scope = lambda->right;
+    lambda->right = NULL;
+    if (!lambda->left) return NULL;
+    lambda->end = lambda->left->end;
+
+    if (!(call = wff_call(p, lambda))) return NULL;
+    call->right = value;
+    call->end = lambda->end;
+    return call;
+}
 static inline wff_node *wff_atom(wff_parser *p, int spaced_call) {
     wff_token t = p->t;
     wff_node *n, **tail = NULL;
     if (wff_is_binder(t.kind)) return wff_bound(p);
+    if (t.kind == WFF_LET) return wff_let(p);
     if (!wff_atom_start(t.kind)) return wff_fail(p, WFF_ERR_TOKEN, WFF_BAD);
     if (t.kind == WFF_LBRACE) {
         if (!(n = wff_new(p, WFF_CONTEXT))) return NULL;

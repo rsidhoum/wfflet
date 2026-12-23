@@ -73,12 +73,18 @@ A |-
 |-
 f({A, B}, {})
 lambda g a. (g, a |- a)
+let x = f(a) in P(x)
 ```
 
 Dotted binders take the remaining formula at their level. Dotless
 binders bind like negation. Use parentheses around a sequent in a
 binder body. Binary operators associate to the left except implication
 and type arrows. An empty call such as `f()` denotes the head itself.
+
+`let x = value in body` is shorthand for `(lambda x. body)(value)`.
+The name `x` is bound in `body` only. Use `let x : T = value in body`
+to give the binder a type. Group the entire `let` expression with parentheses
+to delimit its body. `let` and `in` are reserved keywords.
 
 A `WFF_SEQUENT` has two `WFF_CONTEXT` children. Each context stores its first
 member in `left` and links subsequent members with `next`. Empty contexts
