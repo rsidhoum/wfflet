@@ -105,19 +105,14 @@ static inline const char *wff_infer_import(wff_parser *p, wff_infer_record *reco
     return wff_infer_take(p, ";") ? NULL : "expected ';' after import";
 }
 
-static inline wff_node *wff_infer_sequent(wff_parser *p) {
-    wff_node *n = wff_sequence(p, 1);
-    return n && n->kind == WFF_SEQUENT ? n : NULL;
-}
-
 static inline const char *wff_infer_rule_body(wff_parser *p, wff_infer_record *record) {
     wff_node **tail = &record->premises;
     while (!wff_infer_take(p, "---")) {
-        if (!(*tail = wff_infer_sequent(p))) return "expected sequent premise or '---'";
+        if (!(*tail = wff_sequence(p, 1))) return "expected premise expression or '---'";
         if (!wff_infer_take(p, ";")) return "expected ';' after premise";
         tail = &(*tail)->next;
     }
-    if (!(record->conclusion = wff_infer_sequent(p))) return "expected sequent conclusion";
+    if (!(record->conclusion = wff_sequence(p, 1))) return "expected conclusion expression";
     return wff_infer_take(p, ";") ? NULL : "expected ';' after rule conclusion";
 }
 
