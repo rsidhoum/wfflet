@@ -96,8 +96,9 @@ bindings. `t[]` leaves `t` unchanged.
 `wff_infer_read_instruction` reads one instruction into a caller-owned arena.
 `wff_infer_read_file` parses a complete in-memory file into a caller-owned
 record array and node arena. Premises
-end with semicolons and `---` introduces the conclusion. A lemma declaration
-ends at `:=`. Each following rule application is a separate instruction.
+end with semicolons and `---` introduces the conclusion. Both axiom and
+lemma conclusions end with a semicolon. Each following rule application
+is a separate instruction.
 
 ```text
 axiom id lambda A.
@@ -106,7 +107,7 @@ A |- A;
 
 lemma identity lambda A.
 ---
-A |- A :=
+A |- A;
 id(A);
 ```
 

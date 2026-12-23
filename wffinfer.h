@@ -33,7 +33,7 @@ SOFTWARE.
 
    import "path";
    axiom name [lambda parameter ...]. { sequent; } --- sequent;
-   lemma name [lambda parameter ...]. { sequent; } --- sequent :=
+   lemma name [lambda parameter ...]. { sequent; } --- sequent;
    name [(argument, ...)];
 
    A parameter is a name with an optional Wfflet type annotation.
@@ -130,11 +130,7 @@ static inline const char *wff_infer_rule(wff_parser *p, wff_infer_record *record
         tail = &(*tail)->next;
     }
     if (!(record->conclusion = wff_infer_sequent(p))) return "expected sequent conclusion";
-    if (record->kind == WFF_INFER_LEMMA)
-        return wff_infer_at(p, ":=") && p->t.len == 2 && wff_infer_take(p, ":=")
-                   ? NULL
-                   : "expected ':=' after lemma conclusion";
-    return wff_infer_take(p, ";") ? NULL : "expected ';' after axiom conclusion";
+    return wff_infer_take(p, ";") ? NULL : "expected ';' after rule conclusion";
 }
 
 /* Consume one record from a parser positioned at its first token. */
