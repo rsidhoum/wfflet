@@ -31,7 +31,8 @@ SOFTWARE.
 /* Render a parsed AST to a stream, without a trailing newline.
  * LaTeX and Typst renderers emit math-mode source without dollar delimiters.
  * wff_math_expr and wff_math_inline accept a wrap flag for LaTeX tables.
- * All functions operate on the original AST, with no normalization.
+ * The text printers use binder hints where they preserve the scope of names.
+ * wff_print_debruijn emits anonymous binders and explicit indices.
  * Check ferror(out) for an I/O failure. */
 
 /* Canonical printer, adapted from Wfflet's MIT-licensed examples. */
@@ -45,12 +46,39 @@ static inline void wff_print_type(FILE *out, const wff_node *n) {
     } else
         fwrite(n->text, 1, n->len, out);
 }
-static inline void wff_print_binding(FILE *out, const wff_node *n) {
-    if (n->text) fwrite(n->text, 1, n->len, out);
-    if (n->type_node) {
-        fputs(" : ", out);
-        wff_print_type(out, n->type_node);
+typedef struct wff_print_scope {
+    const wff_node *name;
+    const struct wff_print_scope *parent;
+} wff_print_scope;
+
+static inline int wff_has_free_name(const wff_node *n, const wff_node *name) {
+    for (; n; n = n->next)
+        if ((n->kind == WFF_NAME && wff_same_text(n, name)) || wff_has_free_name(n->left, name) ||
+            wff_has_free_name(n->right, name))
+            return 1;
+    return 0;
+}
+static inline const wff_node *wff_display_binder(const wff_node *n, const wff_print_scope *scope) {
+    return scope && n->text && !wff_has_free_name(n->left, n) ? n : NULL;
+}
+static inline const wff_node *wff_display_index(const wff_node *n, const wff_print_scope *scope) {
+    const wff_print_scope *binder = scope;
+    size_t index;
+    if (!wff_decimal(n, &index)) return NULL;
+    while (binder && index) {
+        binder = binder->parent;
+        --index;
     }
+    if (!binder || !binder->name) return NULL;
+    for (; scope != binder; scope = scope->parent)
+        if (scope->name && wff_same_text(scope->name, binder->name)) return NULL;
+    return binder->name;
+}
+static inline void wff_print_index_digits(FILE *out, const wff_node *n) {
+    if (n->text)
+        fwrite(n->text, 1, n->len, out);
+    else
+        fprintf(out, "%zu", n->index);
 }
 static inline int wff_print_precedence(const wff_node *n) {
     int prec = wff_precedence(n->kind);
@@ -62,35 +90,65 @@ static inline int wff_print_precedence(const wff_node *n) {
     if (n->kind == WFF_SUBST) return WFF_PREC_SUBST;
     return WFF_PREC_ATOM;
 }
-static inline void wff_print_text(FILE *out, const wff_node *n, int min, int ascii);
-static inline void wff_print_list(FILE *out, const wff_node *n, int ascii) {
+static inline void wff_print_scoped(FILE *out, const wff_node *n, int min, int ascii,
+                                    const wff_print_scope *scope);
+static inline void wff_print_list(FILE *out, const wff_node *n, int ascii,
+                                  const wff_print_scope *scope) {
     for (; n; n = n->next) {
-        wff_print_text(out, n, n->kind == WFF_SEQUENT ? WFF_PREC_SEQUENT + 1 : 0, ascii);
+        wff_print_scoped(out, n, n->kind == WFF_SEQUENT ? WFF_PREC_SEQUENT + 1 : 0, ascii, scope);
         if (n->next) fputs(", ", out);
     }
 }
-static inline void wff_print_side(FILE *out, const wff_node *context, int ascii) {
+static inline void wff_print_side(FILE *out, const wff_node *context, int ascii,
+                                  const wff_print_scope *scope) {
     if (context->left->kind == WFF_CONTEXT)
-        wff_print_text(out, context, 0, ascii);
+        wff_print_scoped(out, context, 0, ascii, scope);
     else
-        wff_print_list(out, context->left, ascii);
+        wff_print_list(out, context->left, ascii, scope);
 }
-static inline void wff_print_text(FILE *out, const wff_node *n, int min, int ascii) {
+static inline void wff_print_binders(FILE *out, const wff_node *n, int ascii,
+                                     const wff_print_scope *scope, const wff_node *name) {
+    const wff_node *body = n->left;
+    wff_print_scope binder = {name, scope};
+    const wff_print_scope *inner = scope ? &binder : NULL;
+    const wff_node *next_name = name && body->kind == n->kind ? wff_display_binder(body, inner) : NULL;
+    if (name) fwrite(name->text, 1, name->len, out);
+    if (n->type_node) {
+        fputs(" : ", out);
+        wff_print_type(out, n->type_node);
+    }
+    if (next_name) {
+        fputc(' ', out);
+        wff_print_binders(out, body, ascii, inner, next_name);
+    } else {
+        fputs(". ", out);
+        wff_print_scoped(out, body, WFF_PREC_SEQUENT + 1, ascii, inner);
+    }
+}
+static inline void wff_print_scoped(FILE *out, const wff_node *n, int min, int ascii,
+                                    const wff_print_scope *scope) {
     const wff_node *a;
     int k = n->kind, prec = wff_print_precedence(n), parens = prec < min;
     if (parens) fputc('(', out);
     switch (k) {
-    case WFF_INDEX:
-        fputc('#', out);
-        /* fall through */
+    case WFF_INDEX: {
+        const wff_node *name = wff_display_index(n, scope);
+        if (name)
+            fwrite(name->text, 1, name->len, out);
+        else {
+            fputc('#', out);
+            wff_print_index_digits(out, n);
+        }
+        break;
+    }
     case WFF_NAME:
     case WFF_NUMBER:
         fwrite(n->text, 1, n->len, out);
         break;
     case WFF_CALL:
-        wff_print_text(out, n->left, WFF_PREC_ATOM, ascii);
+        wff_print_scoped(out, n->left, WFF_PREC_ATOM, ascii, scope);
         fputc('(', out);
-        wff_print_list(out, n->right, ascii);
+        wff_print_list(out, n->right, ascii, scope);
         fputc(')', out);
         break;
     case WFF_FORALL:
@@ -99,60 +157,60 @@ static inline void wff_print_text(FILE *out, const wff_node *n, int min, int asc
     case WFF_LAMBDA:
         fputs((ascii ? wff_ascii_spelling(n->kind) : wff_spelling(n->kind)), out);
         if (ascii) fputc(' ', out);
-        wff_print_binding(out, n);
-        while (n->text && n->left->kind == n->kind && n->left->text) {
-            n = n->left;
-            fputc(' ', out);
-            wff_print_binding(out, n);
-        }
-        fputs(". ", out);
-        wff_print_text(out, n->left, WFF_PREC_SEQUENT + 1, ascii);
+        wff_print_binders(out, n, ascii, scope, wff_display_binder(n, scope));
         break;
     case WFF_NOT:
     case WFF_NEG:
         fputs((ascii ? wff_ascii_spelling(n->kind) : wff_spelling(n->kind)), out);
         if (ascii && k == WFF_NOT) fputc(' ', out);
-        wff_print_text(out, n->left, prec, ascii);
+        wff_print_scoped(out, n->left, prec, ascii, scope);
         break;
     case WFF_CONTEXT:
         fputc('{', out);
-        wff_print_list(out, n->left, ascii);
+        wff_print_list(out, n->left, ascii, scope);
         fputc('}', out);
         break;
     case WFF_SEQUENT:
         if (n->left->left) {
-            wff_print_side(out, n->left, ascii);
+            wff_print_side(out, n->left, ascii, scope);
             fputc(' ', out);
         }
         fputs(ascii ? "|-" : "⊢", out);
         if (n->right->left) {
             fputc(' ', out);
-            wff_print_side(out, n->right, ascii);
+            wff_print_side(out, n->right, ascii, scope);
         }
         break;
     case WFF_SUBST:
-        wff_print_text(out, n->left, WFF_PREC_SUBST, ascii);
+        wff_print_scoped(out, n->left, WFF_PREC_SUBST, ascii, scope);
         fputc('[', out);
         for (a = n->right; a; a = a->next) {
-            wff_print_text(out, a->left, 0, ascii);
+            wff_print_scoped(out, a->left, 0, ascii, scope);
             fputs(ascii ? " := " : " ↦ ", out);
-            wff_print_text(out, a->right, WFF_PREC_SEQUENT + 1, ascii);
+            wff_print_scoped(out, a->right, WFF_PREC_SEQUENT + 1, ascii, scope);
             if (a->next) fputs(", ", out);
         }
         fputc(']', out);
         break;
     default:
-        wff_print_text(out, n->left, prec + wff_right_assoc(n->kind), ascii);
+        wff_print_scoped(out, n->left, prec + wff_right_assoc(n->kind), ascii, scope);
         fprintf(out, " %s ", (ascii ? wff_ascii_spelling(n->kind) : wff_spelling(n->kind)));
-        wff_print_text(out, n->right, prec + !wff_right_assoc(n->kind), ascii);
+        wff_print_scoped(out, n->right, prec + !wff_right_assoc(n->kind), ascii, scope);
     }
     if (parens) fputc(')', out);
+}
+static inline void wff_print_text(FILE *out, const wff_node *n, int min, int ascii) {
+    const wff_print_scope root = {0};
+    wff_print_scoped(out, n, min, ascii, &root);
 }
 static inline void wff_print_expr(FILE *out, const wff_node *n, int min) {
     wff_print_text(out, n, min, 0);
 }
 static inline void wff_print(FILE *out, const wff_node *n) { wff_print_text(out, n, 0, 0); }
 static inline void wff_print_ascii(FILE *out, const wff_node *n) { wff_print_text(out, n, 0, 1); }
+static inline void wff_print_debruijn(FILE *out, const wff_node *n) {
+    wff_print_scoped(out, n, 0, 0, NULL);
+}
 
 static inline int wff_print_constant(const wff_node *n) {
     if (n->kind != WFF_NAME) return -1;
@@ -293,8 +351,8 @@ static inline void wff_math_name(FILE *out, const char *s, size_t len, wff_math_
     wff_tex_escape(out, s, len);
     fputc('}', out);
 }
-static inline void wff_math_expr(FILE *out, const wff_node *n, int min, wff_math_style style,
-                                 int wrap);
+static inline void wff_math_scoped(FILE *out, const wff_node *n, int min, wff_math_style style,
+                                   int wrap, const wff_print_scope *scope);
 static inline void wff_math_type(FILE *out, const wff_node *n, wff_math_style style) {
     if (n->kind == WFF_IMPL) {
         if (n->left->kind == WFF_IMPL) fputc('(', out);
@@ -305,21 +363,34 @@ static inline void wff_math_type(FILE *out, const wff_node *n, wff_math_style st
     } else
         wff_math_name(out, n->text, n->len, style);
 }
-static inline void wff_math_binder(FILE *out, const wff_node *n, wff_math_style style) {
-    if (n->text) wff_math_name(out, n->text, n->len, style);
+static inline void wff_math_binders(FILE *out, const wff_node *n, wff_math_style style, int wrap,
+                                    const wff_print_scope *scope, const wff_node *name) {
+    const wff_node *body = n->left;
+    wff_print_scope binder = {name, scope};
+    const wff_node *next_name =
+        name && body->kind == n->kind ? wff_display_binder(body, &binder) : NULL;
+    if (name) wff_math_name(out, name->text, name->len, style);
     if (n->type_node) {
         fputs(" : ", out);
         wff_math_type(out, n->type_node, style);
     }
+    if (next_name) {
+        fputs(style == WFF_MATH_LATEX ? "\\," : " ", out);
+        wff_math_binders(out, body, style, wrap, &binder, next_name);
+    } else {
+        fputs(style == WFF_MATH_LATEX ? ".\\; " : ". ", out);
+        wff_math_scoped(out, body, WFF_PREC_SEQUENT + 1, style, wrap, &binder);
+    }
 }
-static inline void wff_math_list(FILE *out, const wff_node *n, wff_math_style style, int wrap) {
+static inline void wff_math_list(FILE *out, const wff_node *n, wff_math_style style, int wrap,
+                                 const wff_print_scope *scope) {
     for (; n; n = n->next) {
-        wff_math_expr(out, n, n->kind == WFF_SEQUENT ? WFF_PREC_SEQUENT + 1 : 0, style, wrap);
+        wff_math_scoped(out, n, n->kind == WFF_SEQUENT ? WFF_PREC_SEQUENT + 1 : 0, style, wrap, scope);
         if (n->next) fputs(style == WFF_MATH_LATEX && wrap ? ",\\allowbreak{} " : ", ", out);
     }
 }
-static inline void wff_math_expr(FILE *out, const wff_node *n, int min, wff_math_style style,
-                                 int wrap) {
+static inline void wff_math_scoped(FILE *out, const wff_node *n, int min, wff_math_style style,
+                                   int wrap, const wff_print_scope *scope) {
     int prec = wff_print_precedence(n), parens = prec < min;
     if (parens) fputc('(', out);
     switch (n->kind) {
@@ -331,17 +402,24 @@ static inline void wff_math_expr(FILE *out, const wff_node *n, int min, wff_math
             wff_math_name(out, n->text, n->len, style);
         break;
     }
-    case WFF_INDEX:
-        fputs(style == WFF_MATH_LATEX ? "\\#" : "\"#\"", out);
-        /* fall through */
+    case WFF_INDEX: {
+        const wff_node *name = wff_display_index(n, scope);
+        if (name)
+            wff_math_name(out, name->text, name->len, style);
+        else {
+            fputs(style == WFF_MATH_LATEX ? "\\#" : "\"#\"", out);
+            wff_print_index_digits(out, n);
+        }
+        break;
+    }
     case WFF_NUMBER:
         fwrite(n->text, 1, n->len, out);
         break;
     case WFF_CALL:
-        wff_math_expr(out, n->left, WFF_PREC_ATOM, style, wrap);
+        wff_math_scoped(out, n->left, WFF_PREC_ATOM, style, wrap, scope);
         fputc('(', out);
         if (style == WFF_MATH_LATEX && wrap) fputs("\\allowbreak{}", out);
-        wff_math_list(out, n->right, style, wrap);
+        wff_math_list(out, n->right, style, wrap, scope);
         fputc(')', out);
         break;
     case WFF_FORALL:
@@ -349,55 +427,54 @@ static inline void wff_math_expr(FILE *out, const wff_node *n, int min, wff_math
     case WFF_EPSILON:
     case WFF_LAMBDA:
         fprintf(out, "%s ", wff_math_symbol(n->kind, style));
-        wff_math_binder(out, n, style);
-        while (n->text && n->left->kind == n->kind && n->left->text) {
-            n = n->left;
-            fputs(style == WFF_MATH_LATEX ? "\\," : " ", out);
-            wff_math_binder(out, n, style);
-        }
-        fputs(style == WFF_MATH_LATEX ? ".\\; " : ". ", out);
-        wff_math_expr(out, n->left, WFF_PREC_SEQUENT + 1, style, wrap);
+        wff_math_binders(out, n, style, wrap, scope, wff_display_binder(n, scope));
         break;
     case WFF_NOT:
     case WFF_NEG:
         fprintf(out, "%s ", wff_math_symbol(n->kind, style));
-        wff_math_expr(out, n->left, prec, style, wrap);
+        wff_math_scoped(out, n->left, prec, style, wrap, scope);
         break;
     case WFF_CONTEXT:
         fputs(style == WFF_MATH_LATEX ? "\\{" : "\"{\"", out);
-        wff_math_list(out, n->left, style, wrap);
+        wff_math_list(out, n->left, style, wrap, scope);
         fputs(style == WFF_MATH_LATEX ? "\\}" : "\"}\"", out);
         break;
     case WFF_SEQUENT:
         if (n->left->left) {
-            wff_math_list(out, n->left->left, style, wrap);
+            wff_math_list(out, n->left->left, style, wrap, scope);
             fputc(' ', out);
         }
         fputs(wff_math_symbol(n->kind, style), out);
         if (n->right->left) {
             fputc(' ', out);
-            wff_math_list(out, n->right->left, style, wrap);
+            wff_math_list(out, n->right->left, style, wrap, scope);
         }
         break;
     case WFF_SUBST:
-        wff_math_expr(out, n->left, WFF_PREC_SUBST, style, wrap);
+        wff_math_scoped(out, n->left, WFF_PREC_SUBST, style, wrap, scope);
         fputc('[', out);
         for (const wff_node *b = n->right; b; b = b->next) {
-            wff_math_expr(out, b->left, 0, style, wrap);
+            wff_math_scoped(out, b->left, 0, style, wrap, scope);
             fputs(style == WFF_MATH_LATEX ? " \\mathrel{:=} " : " := ", out);
-            wff_math_expr(out, b->right, WFF_PREC_SEQUENT + 1, style, wrap);
+            wff_math_scoped(out, b->right, WFF_PREC_SEQUENT + 1, style, wrap, scope);
             if (b->next) fputs(", ", out);
         }
         fputc(']', out);
         break;
     default:
-        wff_math_expr(out, n->left, prec + wff_right_assoc(n->kind), style, wrap);
+        wff_math_scoped(out, n->left, prec + wff_right_assoc(n->kind), style, wrap, scope);
         fprintf(out, " %s ", wff_math_symbol(n->kind, style));
-        wff_math_expr(out, n->right, prec + !wff_right_assoc(n->kind), style, wrap);
+        wff_math_scoped(out, n->right, prec + !wff_right_assoc(n->kind), style, wrap, scope);
         break;
     }
     if (parens) fputc(')', out);
 }
+static inline void wff_math_expr(FILE *out, const wff_node *n, int min, wff_math_style style,
+                                 int wrap) {
+    const wff_print_scope root = {0};
+    wff_math_scoped(out, n, min, style, wrap, &root);
+}
+
 static inline void wff_math_inline(FILE *out, const wff_node *n, wff_math_style style, int wrap) {
     fputc('$', out);
     wff_math_expr(out, n, 0, style, wrap);

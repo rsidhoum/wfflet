@@ -46,7 +46,7 @@ typedef struct {
     const char *name; /* Borrowed rule name or import path */
     size_t name_len, start, end;
     wff_node *parameters; /* List of names with optional type_node */
-    wff_node *premises;   /* List of sequents in declaration order */
+    wff_node *premises;   /* Sequents in declaration order, scoped by parameters */
     wff_node *conclusion;
     wff_node *arguments; /* List of Wfflet expressions */
 } wff_infer_record;
@@ -110,6 +110,17 @@ static inline wff_node *wff_infer_sequent(wff_parser *p) {
     return n && n->kind == WFF_SEQUENT ? n : NULL;
 }
 
+static inline const char *wff_infer_rule_body(wff_parser *p, wff_infer_record *record) {
+    wff_node **tail = &record->premises;
+    while (!wff_infer_take(p, "---")) {
+        if (!(*tail = wff_infer_sequent(p))) return "expected sequent premise or '---'";
+        if (!wff_infer_take(p, ";")) return "expected ';' after premise";
+        tail = &(*tail)->next;
+    }
+    if (!(record->conclusion = wff_infer_sequent(p))) return "expected sequent conclusion";
+    return wff_infer_take(p, ";") ? NULL : "expected ';' after rule conclusion";
+}
+
 static inline const char *wff_infer_rule(wff_parser *p, wff_infer_record *record) {
     wff_node **tail = &record->parameters;
     if (!wff_infer_name(p, record)) return "expected rule name";
@@ -123,14 +134,16 @@ static inline const char *wff_infer_rule(wff_parser *p, wff_infer_record *record
         } while (p->t.kind == WFF_NAME);
     }
     if (!wff_expect(p, WFF_DOT)) return "expected '.' after rule header";
-    tail = &record->premises;
-    while (!wff_infer_take(p, "---")) {
-        if (!(*tail = wff_infer_sequent(p))) return "expected sequent premise or '---'";
-        if (!wff_infer_take(p, ";")) return "expected ';' after premise";
-        tail = &(*tail)->next;
+    wff_node *scope = p->scope;
+    for (wff_node *param = record->parameters; param; param = param->next) {
+        param->right = p->scope;
+        p->scope = param;
     }
-    if (!(record->conclusion = wff_infer_sequent(p))) return "expected sequent conclusion";
-    return wff_infer_take(p, ";") ? NULL : "expected ';' after rule conclusion";
+    const char *message = wff_infer_rule_body(p, record);
+    p->scope = scope;
+    for (wff_node *param = record->parameters; param; param = param->next)
+        param->right = NULL;
+    return message;
 }
 
 /* Consume one record from a parser positioned at its first token. */

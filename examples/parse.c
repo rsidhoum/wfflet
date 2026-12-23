@@ -17,7 +17,10 @@ static void dump(const wff_node *n, int depth, const char *edge) {
             }
         }
         printf("%*s%s%s", depth * 2, "", edge, kind);
-        if (n->text) printf(" %.*s", (int)n->len, n->text);
+        if (n->text)
+            printf(" %.*s", (int)n->len, n->text);
+        else if (n->kind == WFF_INDEX)
+            printf(" %zu", n->index);
         printf(" [%zu, %zu)\n", n->start, n->end);
         dump(n->type_node, depth + 1, "type: ");
         dump(n->left, depth + 1, "left: ");

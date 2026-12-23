@@ -38,8 +38,8 @@ SOFTWARE.
  * For a single formula pass
  * (formula,NULL) for SAT, or (NULL,formula) for a validity test.
  * Only propositional connectives and truth constants are interpreted.
- * All other nodes are opaque, structurally compared atoms. Normalize or
- * convert binders to De Bruijn indices first if that is desired.
+ * All other nodes are opaque, structurally compared atoms. Binder names
+ * are ignored when comparing atoms.
  * The AST and its borrowed text must outlive the encoding.
  * Requirements/encode/write return 1 on success, 0 on failure.
  */

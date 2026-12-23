@@ -29,6 +29,14 @@ Pass a byte length and an arena capacity in nodes. Supplying an `end`
 pointer lets you parse a prefix and find the next token. Keep the input
 and arena alive while using the AST. Node text slices carry a length.
 
+Free variables use `WFF_NAME`. Bound occurrences use `WFF_INDEX`, with
+`index` counting outward from the innermost binder at zero. Explicit
+`#0`, `#1`, and higher indices use the same representation. Use
+`wff_decimal` to read an index and detect values larger than `SIZE_MAX`.
+Binder names are optional display hints in `text` and `len`.
+`wff_same` and `wff_same_term` ignore those hints, so alpha-equivalent
+terms compare equal directly.
+
 Parsers return a diagnostic by value and write parsed data through an
 output pointer. Read the diagnostic’s `kind` for success, end of input
 (for record readers), or failure.
@@ -46,7 +54,9 @@ output pointer. Read the diagnostic’s `kind` for success, end of input
 
 Mix Unicode operators and ASCII aliases. Use `wff_print` for canonical
 Unicode operators and `wff_print_ascii` for canonical ASCII operators.
-Both preserve identifier text.
+Both preserve free names and use binder names where they can be printed
+without capture or ambiguity. Use `wff_print_debruijn` or the CLI's `db`
+command for canonical output across binder renamings.
 
 ```text
 forall x y. P x y implies Q(y)
@@ -113,7 +123,9 @@ id(A);
 
 Sequents and arguments use Wfflet syntax. For example, `rule({A, B}, C);`
 passes a context and a formula. Parameter types are optional. The reader
-leaves import resolution and inference to the caller.
+stores parameter references in premises and conclusions as de Bruijn
+indices, with the last parameter at zero outside formula binders. It leaves
+import resolution and inference to the caller.
 
 ## CLI
 

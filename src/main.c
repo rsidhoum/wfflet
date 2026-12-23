@@ -102,9 +102,8 @@ static size_t idx(C *n) {
     return i;
 }
 static N *index_node(size_t i) {
-    char b[3 * sizeof(size_t) + 1];
-    size_t len = (size_t)snprintf(b, sizeof b, "%zu", i);
-    return leaf(WFF_INDEX, b, len);
+    N n = {.kind = WFF_INDEX, .index = i};
+    return copy(&n);
 }
 static N *copy_list(C *a) {
     N *l = NULL, **p = &l;
@@ -160,68 +159,22 @@ typedef struct env {
     const struct env *up;
 } env;
 
-/* Named or mixed syntax -> locally nameless. */
-typedef struct {
-    const env *scope;
-    int keep_names;
-} db_context;
-
-static N *to_debruijn(C *n, size_t depth, const void *ctx) {
-    const db_context *options = ctx;
-    const env *e = options->scope;
-    if (n->kind == WFF_NAME) {
-        size_t i = 0;
-        for (; e; e = e->up, i++)
-            if (e->name->text && wff_same_text(n, e->name)) return index_node(i);
-    }
-    if (wff_is_binder(n->kind)) {
-        env scope = {n, e};
-        db_context child = {&scope, options->keep_names};
-        N *r = copy(n);
-        if (!options->keep_names) {
-            r->text = NULL;
-            r->len = 0;
-        }
-        r->left = to_debruijn(n->left, depth + 1, &child);
-        return r;
-    }
-    return children(n, depth, ctx, to_debruijn);
-}
-static N *db(C *n, int keep_names) {
-    db_context options = {NULL, keep_names};
-    return to_debruijn(n, 0, &options);
-}
-static int has_name(C *n, C *name) {
-    for (; n; n = n->next)
-        if ((n->kind == WFF_NAME && wff_same_text(n, name)) || has_name(n->left, name) ||
-            has_name(n->right, name))
-            return 1;
-    return 0;
-}
 typedef struct {
     C *root;
     const env *e;
+    int keep_names;
 } naming;
 static int name_taken(const naming *c, C *name) {
     for (const env *e = c->e; e; e = e->up)
         if (wff_same_text(e->name, name)) return 1;
-    return has_name(c->root, name);
+    return wff_has_free_name(c->root, name);
 }
 static N *named(C *n, size_t depth, const void *ctx) {
     const naming *c = ctx;
-    if (n->kind == WFF_INDEX) {
-        const env *e = c->e;
-        size_t i = idx(n);
-        while (e && i) {
-            e = e->up;
-            --i;
-        }
-        if (e) return copy(e->name);
-    }
     if (wff_is_binder(n->kind)) {
         N *r = copy(n);
         N *name;
-        if (n->text && !name_taken(c, n)) {
+        if (c->keep_names && n->text && !name_taken(c, n)) {
             name = leaf(WFF_NAME, n->text, n->len);
         } else {
             const char letters[] = "xyz";
@@ -234,7 +187,7 @@ static N *named(C *n, size_t depth, const void *ctx) {
             } while (name_taken(c, name));
         }
         env s = {name, c->e};
-        naming child = {c->root, &s};
+        naming child = {c->root, &s, c->keep_names};
         r->text = name->text;
         r->len = name->len;
         r->left = named(n->left, depth + 1, &child);
@@ -242,8 +195,8 @@ static N *named(C *n, size_t depth, const void *ctx) {
     }
     return children(n, depth, ctx, named);
 }
-static N *pretty(C *n) {
-    naming c = {n, NULL};
+static N *pretty(C *n, int keep_names) {
+    naming c = {n, NULL, keep_names};
     serial = 0;
     return named(n, 0, &c);
 }
@@ -318,7 +271,7 @@ static N *beta(C *n) {
         n = r;
     }
 }
-static N *norm(C *n) { return beta(subst(db(n, 0), 0, NULL)); }
+static N *norm(C *n) { return beta(subst(n, 0, NULL)); }
 
 /* Translate quantifiers into epsilon terms in the same representation. */
 static N *epsilon(C *n, size_t d, const void *ctx) {
@@ -418,7 +371,7 @@ static int unify_terms(C *a, C *b, rule **s) {
             *s = r;
             continue;
         }
-        if (a->kind != b->kind || !wff_same_text(a, b) || !wff_same(a->type_node, b->type_node))
+        if (!wff_same_head(a, b) || !wff_same(a->type_node, b->type_node))
             return 0;
         if (a->kind == WFF_CALL) {
             C *x, *y;
@@ -478,7 +431,7 @@ static void encode(sat *s, C *l, C *r) {
 }
 static void dimacs_atom(FILE *out, C *n, void *ctx) {
     (void)ctx;
-    wff_print(out, pretty(n));
+    wff_print(out, pretty(n, 0));
 }
 static void print_dimacs(const sat *s, int sequent) {
     puts(sequent ? "c sequent counterexample" : "c formula satisfiability");
@@ -637,25 +590,38 @@ static N *tptp_type_node(const wff_tptp_node *n) {
     die("TPTP type cannot be represented by Wfflet's name/arrow types");
     return NULL;
 }
-static N *tptp_convert(const wff_tptp_node *n);
-static N *tptp_convert_list(const wff_tptp_node *a) {
+static N *tptp_convert(const wff_tptp_node *n, N *scope);
+static N *tptp_convert_body(N *binders, const wff_tptp_node *body, N *scope) {
+    N **tail = &binders;
+    while (*tail) {
+        (*tail)->right = scope;
+        scope = *tail;
+        tail = &scope->left;
+    }
+    *tail = tptp_convert(body, scope);
+    for (N **p = &binders; p != tail; p = &(*p)->left)
+        (*p)->right = NULL;
+    return binders;
+}
+static N *tptp_convert_list(const wff_tptp_node *a, N *scope) {
     N *l = NULL, **tail = &l;
     for (; a; a = a->next) {
-        *tail = tptp_convert(a);
+        *tail = tptp_convert(a, scope);
         tail = &(*tail)->next;
     }
     return l;
 }
 static N *context_node(N *list) { return node(WFF_CONTEXT, list, NULL); }
-static N *tptp_convert(const wff_tptp_node *n) {
+static N *tptp_convert(const wff_tptp_node *n, N *scope) {
     N *r, *l, *b;
     wff_kind k;
     switch (n->kind) {
     case WFF_TPTP_NAME:
     case WFF_TPTP_QUOTED:
-    case WFF_TPTP_VARIABLE:
     case WFF_TPTP_DISTINCT:
         return tptp_name_node(n);
+    case WFF_TPTP_VARIABLE:
+        return wff_resolve_name(tptp_name_node(n), scope);
     case WFF_TPTP_NUMBER: {
         wff_tptp_slice s = n->lexeme;
         int neg = s.len && s.text[0] == '-';
@@ -677,9 +643,9 @@ static N *tptp_convert(const wff_tptp_node *n) {
         if (n->left->kind == WFF_TPTP_NAME && n->left->lexeme.len >= 4 &&
             (!memcmp(n->left->lexeme.text, "$let", 4) || !memcmp(n->left->lexeme.text, "$ite", 4)))
             die("TPTP let/if expressions are not representable in Wfflet");
-        return apply(tptp_convert(n->left), tptp_convert_list(n->right));
+        return apply(tptp_convert(n->left, scope), tptp_convert_list(n->right, scope));
     case WFF_TPTP_APPLY:
-        return apply(tptp_convert(n->left), tptp_convert(n->right));
+        return apply(tptp_convert(n->left, scope), tptp_convert(n->right, scope));
     case WFF_TPTP_FORALL:
     case WFF_TPTP_EXISTS:
     case WFF_TPTP_LAMBDA:
@@ -699,22 +665,23 @@ static N *tptp_convert(const wff_tptp_node *n) {
             *tail = b;
             tail = &b->left;
         }
-        *tail = tptp_convert(n->right);
-        return head;
+        return tptp_convert_body(head, n->right, scope);
     }
     case WFF_TPTP_NOT:
-        return node(WFF_NOT, tptp_convert(n->left), NULL);
+        return node(WFF_NOT, tptp_convert(n->left, scope), NULL);
     case WFF_TPTP_REV_IMPL:
-        return node(WFF_IMPL, tptp_convert(n->right), tptp_convert(n->left));
+        return node(WFF_IMPL, tptp_convert(n->right, scope), tptp_convert(n->left, scope));
     case WFF_TPTP_NAND:
     case WFF_TPTP_NOR:
         k = n->kind == WFF_TPTP_NAND ? WFF_AND : WFF_OR;
-        return node(WFF_NOT, node(k, tptp_convert(n->left), tptp_convert(n->right)), NULL);
+        l = tptp_convert(n->left, scope);
+        r = tptp_convert(n->right, scope);
+        return node(WFF_NOT, node(k, l, r), NULL);
     case WFF_TPTP_SEQUENT:
         if (n->left->kind != WFF_TPTP_LIST || n->right->kind != WFF_TPTP_LIST)
             die("expected TPTP sequent lists");
-        return node(WFF_SEQUENT, context_node(tptp_convert_list(n->left->left)),
-                    context_node(tptp_convert_list(n->right->left)));
+        return node(WFF_SEQUENT, context_node(tptp_convert_list(n->left->left, scope)),
+                    context_node(tptp_convert_list(n->right->left, scope)));
     case WFF_TPTP_IFF:
         k = WFF_IFF;
         break;
@@ -740,8 +707,8 @@ static N *tptp_convert(const wff_tptp_node *n) {
         die("TPTP construct not representable in Wfflet");
         return NULL;
     }
-    l = tptp_convert(n->left);
-    r = tptp_convert(n->right);
+    l = tptp_convert(n->left, scope);
+    r = tptp_convert(n->right, scope);
     return node(k, l, r);
 }
 /* CNF variables are implicitly universally quantified in TPTP. */
@@ -763,9 +730,9 @@ static N *tptp_formula(const wff_tptp_record *r) {
         die("include directive: resolve includes before conversion");
     if (wff_tptp_is(r->role, "type") || wff_tptp_is(r->role, "logic"))
         die("standalone TPTP type/logic declarations cannot be represented in Wfflet");
-    N *f = tptp_convert(r->formula);
+    N *head = NULL;
     if (r->language == WFF_TPTP_CNF) {
-        N *vars = NULL, *head = NULL, **tail = &head;
+        N *vars = NULL, **tail = &head;
         tptp_cnf_variables(r->formula, &vars);
         for (N *v = vars; v;) {
             N *next = v->next;
@@ -775,10 +742,8 @@ static N *tptp_formula(const wff_tptp_record *r) {
             tail = &v->left;
             v = next;
         }
-        *tail = f;
-        if (head) f = head;
     }
-    return f;
+    return tptp_convert_body(head, r->formula, NULL);
 }
 static int tptp_stream(FILE *in, int convert) {
     if (setjmp(error_jump)) {
@@ -884,26 +849,27 @@ static int execute(command cmd, N *root, N *arena, size_t len) {
         putchar('\n');
         break;
     case DB:
-        output(db(root, 0));
+        wff_print_debruijn(stdout, root);
+        putchar('\n');
         break;
     case NAMED:
-        output(pretty(db(root, 0)));
+        output(pretty(root, 0));
         break;
     case SUBST:
-        output(pretty(subst(db(root, 0), 0, NULL)));
+        output(pretty(subst(root, 0, NULL), 0));
         break;
     case BETA:
-        output(pretty(beta(db(root, 0))));
+        output(pretty(beta(root), 0));
         break;
     case NORM:
-        output(pretty(norm(root)));
+        output(pretty(norm(root), 0));
         break;
     case EPS:
-        output(pretty(epsilon(beta(subst(db(root, 1), 0, NULL)), 0, NULL)));
+        output(pretty(epsilon(norm(root), 0, NULL), 1));
         break;
     case ALPHA:
         pair(root, &a, &b);
-        if (!wff_same(db(a, 0), db(b, 0))) {
+        if (!wff_same(a, b)) {
             puts("no");
             return 1;
         }
@@ -928,7 +894,7 @@ static int execute(command cmd, N *root, N *arena, size_t len) {
         for (rule *v = s; v; v = v->next) {
             wff_print(stdout, v->var);
             fputs(" := ", stdout);
-            wff_print_expr(stdout, pretty(resolve(v->value, 0, s)), WFF_PREC_SEQUENT + 1);
+            wff_print_expr(stdout, pretty(resolve(v->value, 0, s), 0), WFF_PREC_SEQUENT + 1);
             if (v->next) fputs(", ", stdout);
         }
         puts("]");
@@ -939,7 +905,7 @@ static int execute(command cmd, N *root, N *arena, size_t len) {
         a = norm(a);
         b = norm(b);
         if (!wff_is_binder(a->kind)) die("left side must be a binder");
-        output(pretty(beta(open_body(a->left, 0, b))));
+        output(pretty(beta(open_body(a->left, 0, b)), 0));
         break;
     case CRITICAL:
         pair(root, &a, &b);
@@ -947,7 +913,7 @@ static int execute(command cmd, N *root, N *arena, size_t len) {
         b = norm(b);
         if (a->kind != WFF_EPSILON) die("left side must be an epsilon term");
         r = node(WFF_IMPL, open_body(a->left, 0, b), open_body(a->left, 0, a));
-        output(pretty(beta(r)));
+        output(pretty(beta(r), 0));
         break;
     case DIMACS: {
         sat s = {0};
@@ -979,7 +945,7 @@ static int execute(command cmd, N *root, N *arena, size_t len) {
         }
         puts(cmd == UNSAT ? "sat" : "invalid");
         for (size_t i = 0; i < s.cnf.count; i++) {
-            wff_print(stdout, pretty(s.cnf.atoms[i].term));
+            wff_print(stdout, pretty(s.cnf.atoms[i].term, 0));
             printf(" = %s\n", s.value[s.cnf.atoms[i].var] > 0 ? "true" : "false");
         }
         return 1;

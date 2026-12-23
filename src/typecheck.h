@@ -23,7 +23,6 @@ typedef struct symbol {
 
 typedef struct scope {
     const struct scope *parent;
-    const wff_node *binder;
     ty *type;
 } scope;
 
@@ -128,11 +127,6 @@ static int unify(checker *c, ty *a, ty *b) {
     return 0;
 }
 
-static const scope *lookup(const scope *e, const wff_node *n) {
-    while (e && !equal(e->binder->text, e->binder->len, n->text, n->len))
-        e = e->parent;
-    return e;
-}
 static const scope *lookup_index(const scope *e, const wff_node *n) {
     size_t index;
     if (!wff_decimal(n, &index)) return NULL;
@@ -141,13 +135,6 @@ static const scope *lookup_index(const scope *e, const wff_node *n) {
         --index;
     }
     return e;
-}
-/* Check duplicate targets without depending on the substitution evaluator. */
-static int same_target(const wff_node *a, const wff_node *b, const scope *e) {
-    const scope *v;
-    if (a->kind != b->kind) return 0;
-    if (a->kind == WFF_NAME) return equal(a->text, a->len, b->text, b->len);
-    return a->kind == WFF_INDEX && (v = lookup_index(e, a)) && v == lookup_index(e, b);
 }
 static ty *symbol_type(checker *c, const wff_node *n) {
     symbol **p = &c->symbols, *s;
@@ -196,8 +183,7 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
         v = lookup_index(e, n);
         return v ? v->type : fail(c, "unbound De Bruijn index", n);
     case WFF_NAME:
-        v = lookup(e, n);
-        return v ? v->type : symbol_type(c, n);
+        return symbol_type(c, n);
     case WFF_CALL:
         if (!(t = infer(c, n->left, e))) return NULL;
         for (a = n->right; a; a = a->next) {
@@ -211,7 +197,7 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
     case WFF_EXISTS:
     case WFF_EPSILON:
     case WFF_LAMBDA: {
-        scope b = {e, n, annotation(c, n->type_node)};
+        scope b = {e, annotation(c, n->type_node)};
         if (!b.type) return NULL;
         c->bound[n - c->arena] = b.type;
         if (n->kind == WFF_LAMBDA) return arrow(c, b.type, infer(c, n->left, &b));
@@ -229,7 +215,7 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
         for (a = n->right; a; a = a->next) {
             const wff_node *prev;
             for (prev = n->right; prev != a; prev = prev->next)
-                if (same_target(prev->left, a->left, e))
+                if (wff_same_head(prev->left, a->left))
                     return fail(c, "duplicate substitution target", a->left);
             if (!(u = infer(c, a->left, e)) || !(result = infer(c, a->right, e)) ||
                 !unify(c, u, result))
@@ -329,9 +315,9 @@ static int wfflet_typecheck(size_t len, wff_node *arena, wff_node *root) {
     t = c.formula && c.context ? infer(&c, root, NULL) : NULL;
     if (!t) {
         fprintf(stdout, "Type error: %s", c.error ? c.error : "unknown error");
-        if (c.where && c.where->text) {
+        if (c.where && (c.where->text || c.where->kind == WFF_INDEX)) {
             fputs(" at ", stdout);
-            fwrite(c.where->text, 1, c.where->len, stdout);
+            wff_print(stdout, c.where);
         }
         if (c.bad_a) {
             fputs(": ", stdout);

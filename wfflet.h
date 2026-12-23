@@ -76,8 +76,9 @@ typedef enum {
     WFF_KIND_COUNT
 } wff_kind;
 
-/* text/len: names, canonical decimal numbers/indices and optional binder names
-   (borrowed input slices).
+/* text/len: free names, decimal numbers and optional binder names
+   (borrowed input slices). WFF_INDEX uses index, counting from the innermost
+   binder at zero. Indices larger than SIZE_MAX retain their decimal slice.
    left/right: binary operands; unary and binder bodies are in left.
    CALL.left is the function head, CALL.right the argument list.
    SUBST.left is the expression, SUBST.right the list of BINDING nodes
@@ -90,15 +91,46 @@ typedef struct wff_node {
     const char *text;
     size_t len, start, end;
     struct wff_node *left, *right, *next, *type_node;
+    size_t index;
 } wff_node;
 
-/* Structural equality excludes source ranges. A term excludes its siblings. */
+static inline int wff_is_binder(wff_kind k) {
+    return k == WFF_FORALL || k == WFF_EXISTS || k == WFF_EPSILON || k == WFF_LAMBDA;
+}
+
 static inline int wff_same_text(const wff_node *a, const wff_node *b) {
     return a->len == b->len && (!a->len || !memcmp(a->text, b->text, a->len));
 }
+/* Read a decimal number or index without truncating. */
+static inline int wff_decimal(const wff_node *n, size_t *value) {
+    if (n->kind == WFF_INDEX && !n->text) {
+        *value = n->index;
+        return 1;
+    }
+    size_t v = 0;
+    for (size_t i = 0; i < n->len; ++i) {
+        unsigned digit = (unsigned)(n->text[i] - '0');
+        if (digit > 9 || v > (SIZE_MAX - digit) / 10) return 0;
+        v = v * 10 + digit;
+    }
+    *value = v;
+    return n->len != 0;
+}
+static inline int wff_same_head(const wff_node *a, const wff_node *b) {
+    if (a->kind != b->kind) return 0;
+    if (wff_is_binder(a->kind)) return 1;
+    if (a->kind == WFF_INDEX) {
+        size_t i, j;
+        int fits_a = wff_decimal(a, &i), fits_b = wff_decimal(b, &j);
+        if (fits_a || fits_b) return fits_a && fits_b && i == j;
+    }
+    return wff_same_text(a, b);
+}
+/* Structural equality excludes source ranges and binder names.
+   A term excludes its siblings. */
 static inline int wff_same(const wff_node *a, const wff_node *b) {
     while (a && b) {
-        if (a->kind != b->kind || !wff_same_text(a, b) || !wff_same(a->type_node, b->type_node) ||
+        if (!wff_same_head(a, b) || !wff_same(a->type_node, b->type_node) ||
             !wff_same(a->left, b->left) || !wff_same(a->right, b->right))
             return 0;
         a = a->next;
@@ -110,17 +142,6 @@ static inline int wff_same_term(const wff_node *a, const wff_node *b) {
     wff_node x = *a, y = *b;
     x.next = y.next = NULL;
     return wff_same(&x, &y);
-}
-/* Read a canonical decimal leaf without allocating or truncating. */
-static inline int wff_decimal(const wff_node *n, size_t *value) {
-    size_t v = 0;
-    for (size_t i = 0; i < n->len; ++i) {
-        unsigned digit = (unsigned)(n->text[i] - '0');
-        if (digit > 9 || v > (SIZE_MAX - digit) / 10) return 0;
-        v = v * 10 + digit;
-    }
-    *value = v;
-    return n->len != 0;
 }
 
 typedef enum { WFF_OK, WFF_ERR_TOKEN, WFF_ERR_EXPECTED, WFF_ERR_ARENA } wff_error_kind;
@@ -207,10 +228,6 @@ static inline int wff_precedence(wff_kind k) {
 static inline int wff_right_assoc(wff_kind k) {
     return (unsigned)k < WFF_KIND_COUNT && wff_operators[k].right;
 }
-static inline int wff_is_binder(wff_kind k) {
-    return k == WFF_FORALL || k == WFF_EXISTS || k == WFF_EPSILON || k == WFF_LAMBDA;
-}
-
 /* Parser internals */
 typedef struct {
     wff_kind kind;
@@ -222,6 +239,7 @@ typedef struct {
     const char *input, *s, *limit, *slash_stop;
     wff_token t;
     wff_node *nodes;
+    wff_node *scope;
     size_t cap, n, last;
     wff_error error;
 } wff_parser;
@@ -321,10 +339,32 @@ static inline wff_node *wff_leaf(wff_parser *p) {
                 ++n->text;
                 --n->len;
             }
+            if (n->kind == WFF_INDEX && wff_decimal(n, &n->index)) {
+                n->text = NULL;
+                n->len = 0;
+            }
         }
         wff_lex(p);
     }
     return n;
+}
+/* While reading a body, the enclosing declarations are linked through right. */
+static inline wff_node *wff_resolve_name(wff_node *n, const wff_node *scope) {
+    if (n && n->kind == WFF_NAME) {
+        size_t index = 0;
+        for (; scope; scope = scope->right, ++index)
+            if (scope->text && wff_same_text(n, scope)) {
+                n->kind = WFF_INDEX;
+                n->index = index;
+                n->text = NULL;
+                n->len = 0;
+                break;
+            }
+    }
+    return n;
+}
+static inline wff_node *wff_term_leaf(wff_parser *p) {
+    return wff_resolve_name(wff_leaf(p), p->scope);
 }
 static inline wff_node *wff_expr(wff_parser *p, int min);
 static inline wff_node *wff_sequence(wff_parser *p, int bare_contexts);
@@ -375,6 +415,7 @@ static inline int wff_binding(wff_parser *p, wff_node *n) {
 /* Negation and dotless binders share prefix precedence. Dots only affect parsing. */
 static inline wff_node *wff_bound(wff_parser *p) {
     wff_node *n = wff_new(p, p->t.kind), *b = n;
+    wff_node *scope = p->scope;
     int dotted = 0;
     if (!n) return NULL;
     wff_lex(p);
@@ -404,12 +445,19 @@ static inline wff_node *wff_bound(wff_parser *p) {
         if (!b->text && !dotted && p->t.kind != WFF_LPAR && !wff_is_binder(p->t.kind))
             return wff_fail(p, WFF_ERR_EXPECTED, WFF_DOT);
     }
-    if (!(b->left = wff_expr(p, dotted ? 0 : WFF_PREC_PREFIX))) return NULL;
+    if (wff_is_binder(n->kind))
+        for (wff_node *a = n; a; a = a->left) {
+            a->right = p->scope;
+            p->scope = a;
+        }
+    b->left = wff_expr(p, dotted ? 0 : WFF_PREC_PREFIX);
+    p->scope = scope;
     for (wff_node *a = n;; a = a->left) {
-        a->end = b->left->end;
+        a->right = NULL;
+        if (b->left) a->end = b->left->end;
         if (a == b) break;
     }
-    return n;
+    return b->left ? n : NULL;
 }
 static inline int wff_atom_start(wff_kind k) {
     return k == WFF_NAME || k == WFF_INDEX || k == WFF_NUMBER || k == WFF_LPAR || k == WFF_LBRACE ||
@@ -458,7 +506,7 @@ static inline wff_node *wff_atom(wff_parser *p, int spaced_call) {
         }
         n->start = (size_t)(t.text - p->input);
         n->end = p->last;
-    } else if (!(n = wff_leaf(p)))
+    } else if (!(n = wff_term_leaf(p)))
         return NULL;
     while (p->t.kind == WFF_LPAR && (spaced_call || !p->t.spaced)) {
         wff_lex(p);
@@ -498,7 +546,7 @@ static inline int wff_substitution_binding(wff_parser *p, wff_node *binding) {
         wff_parser look = *p;
         wff_lex(&look);
         if (look.t.kind == WFF_ASSIGN || look.t.kind == WFF_IMPL) {
-            if (!(binding->left = wff_leaf(p))) return 0;
+            if (!(binding->left = wff_term_leaf(p))) return 0;
             wff_lex(p);
             return (binding->right = wff_expr(p, 0)) != NULL;
         }
@@ -512,7 +560,7 @@ static inline int wff_substitution_binding(wff_parser *p, wff_node *binding) {
     if (p->t.text != slash) return wff_error_set(p, WFF_ERR_EXPECTED, WFF_DIV);
     wff_lex(p);
     if (!wff_target(p->t.kind)) return wff_error_set(p, WFF_ERR_EXPECTED, WFF_NAME);
-    return (binding->left = wff_leaf(p)) != NULL;
+    return (binding->left = wff_term_leaf(p)) != NULL;
 }
 static inline wff_node *wff_postfix(wff_parser *p, wff_node *n) {
     while (wff_take(p, WFF_LBRACKET)) {
