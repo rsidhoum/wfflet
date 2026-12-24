@@ -148,6 +148,12 @@ static ty *symbol_type(checker *c, const wff_node *n) {
     return s->type = fresh(c, NULL, 0);
 }
 
+/* The syntax has no numbers: 12 is a name. The tool takes a name made of
+   digits for a number. */
+static int is_number(const wff_node *n) {
+    return n->kind == WFF_NAME && n->len && wff_digits(n->text, n->text + n->len) == n->text + n->len;
+}
+
 static ty *infer(checker *c, const wff_node *n, const scope *e);
 /* Context nodes check their own members. Other nodes are formulas. */
 static int infer_context(checker *c, const wff_node *n, const scope *e) {
@@ -161,7 +167,6 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
     ty *t, *u, *result;
     if (!n) return fail(c, "missing operand", NULL);
     switch (n->kind) {
-    case WFF_NUMBER:
     case WFF_NEG:
     case WFF_ADD:
     case WFF_SUB:
@@ -173,9 +178,8 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
     case WFF_GT:
     case WFF_GE:
         if (!(t = fresh(c, NULL, 0))) return NULL;
-        if (n->kind != WFF_NUMBER && !unify(c, infer(c, n->left, e), t)) return NULL;
-        if (n->kind != WFF_NUMBER && n->kind != WFF_NEG && !unify(c, infer(c, n->right, e), t))
-            return NULL;
+        if (!unify(c, infer(c, n->left, e), t)) return NULL;
+        if (n->kind != WFF_NEG && !unify(c, infer(c, n->right, e), t)) return NULL;
         return n->kind == WFF_LT || n->kind == WFF_LE || n->kind == WFF_GT || n->kind == WFF_GE
                    ? c->formula
                    : t;
@@ -183,7 +187,8 @@ static ty *infer(checker *c, const wff_node *n, const scope *e) {
         v = lookup_index(e, n);
         return v ? v->type : fail(c, "unbound De Bruijn index", n);
     case WFF_NAME:
-        return symbol_type(c, n);
+        /* A number is of any type, each time it is written. */
+        return is_number(n) ? fresh(c, NULL, 0) : symbol_type(c, n);
     case WFF_CALL:
         if (!(t = infer(c, n->left, e))) return NULL;
         for (a = n->right; a; a = a->next) {

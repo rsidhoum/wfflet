@@ -1,7 +1,7 @@
 CPPFLAGS += -I.
 CFLAGS = -std=c99 -Wall -Wextra -pedantic -O2
 
-EXAMPLES = examples/dimacs examples/parse examples/prefix
+EXAMPLES = examples/dimacs examples/parse examples/prefix examples/tptp
 
 .PHONY: all examples clean
 all: src/wfflet examples
@@ -17,6 +17,7 @@ $(EXAMPLES): %: %.c
 examples/dimacs: wffdimacs.h wffprint.h wfflet.h
 examples/parse: wfflet.h
 examples/prefix: wffprint.h wfflet.h
+examples/tptp: wfftptp.h wffprint.h wfflet.h
 
 clean:
 	rm -f $(EXAMPLES)

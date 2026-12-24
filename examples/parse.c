@@ -9,7 +9,6 @@ static void dump(const wff_node *n, int depth, const char *edge) {
             switch (n->kind) {
             case WFF_NAME:    kind = "name"; break;
             case WFF_INDEX:   kind = "index"; break;
-            case WFF_NUMBER:  kind = "number"; break;
             case WFF_CALL:    kind = "application"; break;
             case WFF_SUBST:   kind = "substitution"; break;
             case WFF_BINDING: kind = "binding"; break;

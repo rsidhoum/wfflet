@@ -24,11 +24,10 @@ SOFTWARE.
 */
 
 /*
- * wff -- command-line toolbox for Wfflet (C99).
- * Build: cc -std=c99 -O2 wff.c -o wff
- * Put the Wfflet headers next to this file (or use -I).
- * Every nonblank input line is a separate request (except proof and
- * DIMACS commands). See wff --help.
+ * wfflet -- command-line toolbox for Wfflet (C99).
+ * Build: make, or cc -std=c99 -O2 -I. src/main.c -o src/wfflet
+ * Every nonblank input line is a separate request, except for the
+ * DIMACS and TPTP commands. See wfflet --help.
  */
 #include "typecheck.h"
 #include "wffdimacs.h"
@@ -347,6 +346,8 @@ static N *prefix(C *n, C **last) {
     *last = a;
     return apply(copy(n->left), l);
 }
+/* The names are the variables to solve for, but not the numbers. */
+static int is_variable(C *n) { return n->kind == WFF_NAME && !is_number(n); }
 static int unify_terms(C *a, C *b, rule **s) {
     job *q = NULL;
     push(&q, a, b, 0);
@@ -359,8 +360,8 @@ static int unify_terms(C *a, C *b, rule **s) {
             continue;
         }
         if (a == b || (a->kind == WFF_NAME && b->kind == WFF_NAME && wff_same_text(a, b))) continue;
-        if (a->kind == WFF_NAME || b->kind == WFF_NAME) {
-            if (a->kind != WFF_NAME) {
+        if (is_variable(a) || is_variable(b)) {
+            if (!is_variable(a)) {
                 C *t = a;
                 a = b;
                 b = t;
@@ -517,270 +518,48 @@ static void pair(C *n, C **a, C **b) {
     *b = n->right->left;
 }
 
-static char *read_document(FILE *in, size_t *len) {
-    size_t cap = 4096;
-    *len = 0;
-    char *s = alloc(cap);
-    int ch;
-    while ((ch = fgetc(in)) != EOF) {
-        if (!ch) die("unexpected NUL byte");
-        if (*len + 1 == cap) {
-            if (cap >= 16u * 1024u * 1024u) die("input document too large");
-            char *b = alloc(cap *= 2);
-            memcpy(b, s, *len);
-            s = b;
-        }
-        s[(*len)++] = (char)ch;
-    }
+/* A TPTP problem can be large: its text and the nodes of its largest
+   record are outside the memory limit of the other commands. */
+static void *grow(void *p, size_t size) {
+    if (!(p = realloc(p, size))) die("out of memory");
+    return p;
+}
+/* Read the TPTP records of in, and print each one again or in wfflet's
+   notation. */
+static int tptp_stream(FILE *in, int to_wfflet) {
+    wff_tptp_reader r = {.cap = 1024};
+    wff_tptp_record record;
+    wff_tptp_status status;
+    size_t len = 0, size = 1 << 16, got;
+    char *s = grow(NULL, size);
+    int skipped = 0;
+    while ((got = fread(s + len, 1, size - len, in)) > 0)
+        if ((len += got) == size) s = grow(s, size *= 2);
     if (ferror(in)) die("read error");
-    s[*len] = 0;
-    return s;
-}
-/* Translate the representable subset of the TPTP AST to Wfflet. Keep
- * the parser itself independent: TPTP types, wff_quoted atoms, distinct
- * objects and TSTP annotations have no exact general Wfflet counterpart. */
-static N *tptp_name_node(const wff_tptp_node *n) {
-    wff_tptp_slice s = n->lexeme;
-    char category = n->kind == WFF_TPTP_VARIABLE ? 'v' : n->kind == WFF_TPTP_DISTINCT ? 'd' : 'a';
-    if (n->kind == WFF_TPTP_NAME && wff_tptp_is(s, "$true")) return leaf(WFF_NAME, "top", 3);
-    if (n->kind == WFF_TPTP_NAME && wff_tptp_is(s, "$false")) return leaf(WFF_NAME, "bot", 3);
-    if (n->kind == WFF_TPTP_QUOTED || n->kind == WFF_TPTP_DISTINCT) {
-        char *decoded = alloc(s.len + 1);
-        size_t j = 0;
-        for (size_t i = 1; i + 1 < s.len; ++i) {
-            if (s.text[i] == '\\' && i + 2 < s.len) ++i;
-            decoded[j++] = s.text[i];
-        }
-        s = (wff_tptp_slice){decoded, j};
-    } else if (n->kind == WFF_TPTP_NAME && s.len && s.text[0] == '$')
-        category = 's';
-    N tmp[1];
-    if ((category == 'v' || (category == 'a' && s.len && s.text[0] >= 'a' && s.text[0] <= 'z')) &&
-        !(s.len >= 6 && !memcmp(s.text, "_tptp_", 6)) && !wff_tptp_is(s, "top") &&
-        !wff_tptp_is(s, "bot") && !wff_tptp_is(s, "true") && !wff_tptp_is(s, "false")) {
-        int simple = 1;
-        for (size_t i = 0; i < s.len; ++i)
-            if (!wff_tptp_wordchar(s.text[i])) simple = 0;
-        N *a;
-        if (simple && wff_parse(s.text, s.len, tmp, 1, &a, NULL).kind == WFF_OK &&
-            a->kind == WFF_NAME)
-            return leaf(WFF_NAME, s.text, s.len);
-    }
-    /* Injective escape for names not representable in Wfflet. Quoted
-       ordinary lower-case names and unquoted names share a category. */
-    if (s.len > (SIZE_MAX - 9) / 2) die("TPTP name too long");
-    char *r = alloc(9 + 2 * s.len);
-    static const char hex[] = "0123456789abcdef";
-    memcpy(r, "_tptp_", 6);
-    r[6] = category;
-    r[7] = '_';
-    for (size_t i = 0; i < s.len; ++i) {
-        unsigned char c = (unsigned char)s.text[i];
-        r[8 + 2 * i] = hex[c >> 4];
-        r[9 + 2 * i] = hex[c & 15];
-    }
-    r[8 + 2 * s.len] = 0;
-    return leaf(WFF_NAME, r, 8 + 2 * s.len);
-}
-static N *tptp_type_node(const wff_tptp_node *n) {
-    if (n->kind == WFF_TPTP_ARROW)
-        return node(WFF_IMPL, tptp_type_node(n->left), tptp_type_node(n->right));
-    if (n->kind == WFF_TPTP_NAME || n->kind == WFF_TPTP_VARIABLE || n->kind == WFF_TPTP_QUOTED)
-        return tptp_name_node(n);
-    die("TPTP type cannot be represented by Wfflet's name/arrow types");
-    return NULL;
-}
-static N *tptp_convert(const wff_tptp_node *n, N *scope);
-static N *tptp_convert_body(N *binders, const wff_tptp_node *body, N *scope) {
-    N **tail = &binders;
-    while (*tail) {
-        (*tail)->right = scope;
-        scope = *tail;
-        tail = &scope->left;
-    }
-    *tail = tptp_convert(body, scope);
-    for (N **p = &binders; p != tail; p = &(*p)->left)
-        (*p)->right = NULL;
-    return binders;
-}
-static N *tptp_convert_list(const wff_tptp_node *a, N *scope) {
-    N *l = NULL, **tail = &l;
-    for (; a; a = a->next) {
-        *tail = tptp_convert(a, scope);
-        tail = &(*tail)->next;
-    }
-    return l;
-}
-static N *context_node(N *list) { return node(WFF_CONTEXT, list, NULL); }
-static N *tptp_convert(const wff_tptp_node *n, N *scope) {
-    N *r, *l, *b;
-    wff_kind k;
-    switch (n->kind) {
-    case WFF_TPTP_NAME:
-    case WFF_TPTP_QUOTED:
-    case WFF_TPTP_DISTINCT:
-        return tptp_name_node(n);
-    case WFF_TPTP_VARIABLE:
-        return wff_resolve_name(tptp_name_node(n), scope);
-    case WFF_TPTP_NUMBER: {
-        wff_tptp_slice s = n->lexeme;
-        int neg = s.len && s.text[0] == '-';
-        if (s.len && (s.text[0] == '-' || s.text[0] == '+')) {
-            ++s.text;
-            --s.len;
-        }
-        for (size_t i = 0; i < s.len; ++i)
-            if (!wff_tptp_digit(s.text[i]))
-                die("non-integer TPTP literal is not representable in Wfflet");
-        while (s.len > 1 && s.text[0] == '0') {
-            ++s.text;
-            --s.len;
-        }
-        r = leaf(WFF_NUMBER, s.text, s.len);
-        return neg ? node(WFF_NEG, r, NULL) : r;
-    }
-    case WFF_TPTP_CALL:
-        if (n->left->kind == WFF_TPTP_NAME && n->left->lexeme.len >= 4 &&
-            (!memcmp(n->left->lexeme.text, "$let", 4) || !memcmp(n->left->lexeme.text, "$ite", 4)))
-            die("TPTP let/if expressions are not representable in Wfflet");
-        return apply(tptp_convert(n->left, scope), tptp_convert_list(n->right, scope));
-    case WFF_TPTP_APPLY:
-        return apply(tptp_convert(n->left, scope), tptp_convert(n->right, scope));
-    case WFF_TPTP_FORALL:
-    case WFF_TPTP_EXISTS:
-    case WFF_TPTP_LAMBDA:
-    case WFF_TPTP_CHOICE: {
-        N *head = NULL, **tail = &head;
-        k = n->kind == WFF_TPTP_FORALL   ? WFF_FORALL
-            : n->kind == WFF_TPTP_EXISTS ? WFF_EXISTS
-            : n->kind == WFF_TPTP_LAMBDA ? WFF_LAMBDA
-                                         : WFF_EPSILON;
-        if (k == WFF_EPSILON && n->left->next)
-            die("multiple-variable TPTP choice not representable");
-        for (const wff_tptp_node *v = n->left; v; v = v->next) {
-            const wff_tptp_node *name = v->kind == WFF_TPTP_COLON ? v->left : v;
-            b = tptp_name_node(name);
-            b->kind = k;
-            if (v->kind == WFF_TPTP_COLON) b->type_node = tptp_type_node(v->right);
-            *tail = b;
-            tail = &b->left;
-        }
-        return tptp_convert_body(head, n->right, scope);
-    }
-    case WFF_TPTP_NOT:
-        return node(WFF_NOT, tptp_convert(n->left, scope), NULL);
-    case WFF_TPTP_REV_IMPL:
-        return node(WFF_IMPL, tptp_convert(n->right, scope), tptp_convert(n->left, scope));
-    case WFF_TPTP_NAND:
-    case WFF_TPTP_NOR:
-        k = n->kind == WFF_TPTP_NAND ? WFF_AND : WFF_OR;
-        l = tptp_convert(n->left, scope);
-        r = tptp_convert(n->right, scope);
-        return node(WFF_NOT, node(k, l, r), NULL);
-    case WFF_TPTP_SEQUENT:
-        if (n->left->kind != WFF_TPTP_LIST || n->right->kind != WFF_TPTP_LIST)
-            die("expected TPTP sequent lists");
-        return node(WFF_SEQUENT, context_node(tptp_convert_list(n->left->left, scope)),
-                    context_node(tptp_convert_list(n->right->left, scope)));
-    case WFF_TPTP_IFF:
-        k = WFF_IFF;
-        break;
-    case WFF_TPTP_XOR:
-        k = WFF_XOR;
-        break;
-    case WFF_TPTP_IMPL:
-        k = WFF_IMPL;
-        break;
-    case WFF_TPTP_OR:
-        k = WFF_OR;
-        break;
-    case WFF_TPTP_AND:
-        k = WFF_AND;
-        break;
-    case WFF_TPTP_EQ:
-        k = WFF_EQ;
-        break;
-    case WFF_TPTP_NE:
-        k = WFF_NE;
-        break;
-    default:
-        die("TPTP construct not representable in Wfflet");
-        return NULL;
-    }
-    l = tptp_convert(n->left, scope);
-    r = tptp_convert(n->right, scope);
-    return node(k, l, r);
-}
-/* CNF variables are implicitly universally quantified in TPTP. */
-static void tptp_cnf_variables(const wff_tptp_node *n, N **vars) {
-    for (; n; n = n->next) {
-        if (n->kind == WFF_TPTP_VARIABLE) {
-            N *v = tptp_name_node(n);
-            N **tail = vars;
-            while (*tail && !wff_same_text(*tail, v))
-                tail = &(*tail)->next;
-            if (!*tail) *tail = v;
-        }
-        tptp_cnf_variables(n->left, vars);
-        tptp_cnf_variables(n->right, vars);
-    }
-}
-static N *tptp_formula(const wff_tptp_record *r) {
-    if (r->language == WFF_TPTP_INCLUDE)
-        die("include directive: resolve includes before conversion");
-    if (wff_tptp_is(r->role, "type") || wff_tptp_is(r->role, "logic"))
-        die("standalone TPTP type/logic declarations cannot be represented in Wfflet");
-    N *head = NULL;
-    if (r->language == WFF_TPTP_CNF) {
-        N *vars = NULL, **tail = &head;
-        tptp_cnf_variables(r->formula, &vars);
-        for (N *v = vars; v;) {
-            N *next = v->next;
-            v->next = NULL;
-            v->kind = WFF_FORALL;
-            *tail = v;
-            tail = &v->left;
-            v = next;
-        }
-    }
-    return tptp_convert_body(head, r->formula, NULL);
-}
-static int tptp_stream(FILE *in, int convert) {
-    if (setjmp(error_jump)) {
-        reset();
-        fflush(stdout);
-        return 1;
-    }
-    size_t len, cap = 256;
-    char *s = read_document(in, &len);
-    const char *cur = s, *end = s + len, *next;
-    wff_tptp_node *arena = alloc(cap * sizeof *arena);
-    for (;;) {
-        wff_tptp_record r;
-        wff_tptp_error e = wff_tptp_read(cur, (size_t)(end - cur), arena, cap, &r, &next);
-        if (e.kind == WFF_TPTP_EOF) break;
-        if (e.kind == WFF_TPTP_ERR_ARENA) {
-            if (cap > SIZE_MAX / 2 / sizeof *arena) die("TPTP arena too large");
-            cap *= 2;
-            arena = alloc(cap * sizeof *arena);
-            continue;
-        }
-        if (e.kind != WFF_TPTP_OK) {
-            printf("TPTP parse error at byte %zu: %s\n", (size_t)(cur - s) + e.offset,
-                   wff_tptp_error_message(e.kind));
-            reset();
-            return 1;
-        }
-        if (convert)
-            output(tptp_formula(&r));
-        else {
-            fwrite(cur + r.start, 1, r.end - r.start, stdout);
+    r.input = s;
+    r.limit = s + len;
+    r.nodes = grow(NULL, r.cap * sizeof *r.nodes);
+    for (;; r.n = 0) {
+        status = wff_tptp_next(&r, &record);
+        if (status == WFF_TPTP_ARENA)
+            r.nodes = grow(r.nodes, (r.cap *= 2) * sizeof *r.nodes);
+        else if (status != WFF_TPTP_OK)
+            break;
+        else if (!to_wfflet) {
+            wff_tptp_print_record(stdout, &record);
             putchar('\n');
-        }
-        cur = next;
+        } else if (record.language == WFF_TPTP_INCLUDE) {
+            printf("Error: include of %.*s: copy the file in first\n", (int)record.file.len,
+                   record.file.text);
+            skipped = 1;
+        } else
+            output(record.formula);
     }
-    reset();
-    return fflush(stdout) == EOF;
+    if (status != WFF_TPTP_END)
+        printf("TPTP parse error at byte %zu (expected %s)\n", r.error.offset, r.error.expected);
+    free(r.nodes);
+    free(s);
+    return fflush(stdout) == EOF || status != WFF_TPTP_END || skipped;
 }
 typedef enum {
     PRINT,
@@ -802,7 +581,7 @@ typedef enum {
     TYPE,
     LATEX,
     TYPST,
-    WFF_TPTP_PRINT,
+    TPTP,
     FROM_TPTP
 } command;
 static const struct {
@@ -826,7 +605,7 @@ static const struct {
     {"unsat", "Check propositional unsatisfiability", UNSAT},
     {"dimacs", "Export DIMACS CNF", DIMACS},
     {"type", "Infer simple types and signatures", TYPE},
-    {"tptp", "Print TPTP/TSTP records", WFF_TPTP_PRINT},
+    {"tptp", "Read TPTP and print it again", TPTP},
     {"from-tptp", "Convert TPTP formulas to Wfflet", FROM_TPTP},
     {"latex", "Print LaTeX math", LATEX},
     {"typst", "Print Typst math", TYPST},
@@ -894,7 +673,8 @@ static int execute(command cmd, N *root, N *arena, size_t len) {
         for (rule *v = s; v; v = v->next) {
             wff_print(stdout, v->var);
             fputs(" := ", stdout);
-            wff_print_expr(stdout, pretty(resolve(v->value, 0, s), 0), WFF_PREC_SEQUENT + 1);
+            wff_print_scoped(stdout, pretty(resolve(v->value, 0, s), 0), WFF_PREC_SEQUENT + 1, 0,
+                             NULL);
             if (v->next) fputs(", ", stdout);
         }
         puts("]");
@@ -953,11 +733,14 @@ static int execute(command cmd, N *root, N *arena, size_t len) {
     case TYPE:
         return wfflet_typecheck(len, arena, root);
     case LATEX:
-    case TYPST:
-        wff_math_expr(stdout, root, 0, cmd == LATEX ? WFF_MATH_LATEX : WFF_MATH_TYPST, 0);
+        wff_print_latex(stdout, root);
         putchar('\n');
         break;
-    case WFF_TPTP_PRINT:
+    case TYPST:
+        wff_print_typst(stdout, root);
+        putchar('\n');
+        break;
+    case TPTP:
     case FROM_TPTP:
         die("internal error: expected a document stream");
         break;
@@ -994,13 +777,10 @@ static int submit(command cmd, char *s, size_t len) {
     return fflush(stdout) == EOF || status;
 }
 static int stream(command cmd, FILE *in, const char *name) {
-    switch (cmd) {
-    case WFF_TPTP_PRINT:
-        return tptp_stream(in, 0);
-    case FROM_TPTP:
-        return tptp_stream(in, 1);
-    default:
-        break;
+    if (cmd == TPTP || cmd == FROM_TPTP) {
+        if (!setjmp(error_jump)) return tptp_stream(in, cmd == FROM_TPTP);
+        fflush(stdout);
+        return 1;
     }
     size_t cap = 256, len = 0;
     char *s = malloc(cap);

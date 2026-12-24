@@ -37,7 +37,8 @@ SOFTWARE.
  * left formulas and negated right formulas (a counterexample).
  * For a single formula pass
  * (formula,NULL) for SAT, or (NULL,formula) for a validity test.
- * Only propositional connectives and truth constants are interpreted.
+ * Only propositional connectives and truth constants are interpreted:
+ * the names ⊤, true, top, $true and ⊥, false, bot, $false.
  * All other nodes are opaque, structurally compared atoms. Binder names
  * are ignored when comparing atoms.
  * The AST and its borrowed text must outlive the encoding.
@@ -66,11 +67,13 @@ typedef struct {
     int vars;               /* output number of SAT variables */
 } wff_cnf;
 
+/* The parser has no truth constants: these names are the ones the
+   encoding takes for them. 1 for truth, 0 for falsity, -1 otherwise. */
 static inline int wff_cnf_constant(const wff_node *n) {
     if (n->kind != WFF_NAME) return -1;
-    const char *const names[] = {"⊤", "true", "top", "⊥", "false", "bot"};
+    const char *const names[] = {"⊤", "true", "top", "$true", "⊥", "false", "bot", "$false"};
     for (size_t i = 0; i < sizeof names / sizeof *names; ++i)
-        if (n->len == strlen(names[i]) && !memcmp(n->text, names[i], n->len)) return i < 3;
+        if (n->len == strlen(names[i]) && !memcmp(n->text, names[i], n->len)) return i < 4;
     return -1;
 }
 static inline int wff_cnf_connective(wff_kind k) {

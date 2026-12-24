@@ -1,554 +1,1414 @@
-/*
-MIT License
-
-Copyright (c) 2026 Romain Sidhoum
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-*/
-
 #ifndef WFFTPTP_H
 #define WFFTPTP_H
-#include <stddef.h>
-#include <string.h>
 
-/* Allocation-free syntax reader for annotated CNF, FOF, TFF and THF
-   formulas, TSTP source/useful-info terms, and include directives.
-   It deliberately uses a shared permissive expression grammar, not a
-   dialect-specific grammar/type checker. No file I/O or include expansion.
-   The original input and node arena must outlive the returned record. */
+#include "wfflet.h"
+#include <stdio.h>
+
+/* TPTP in wfflet's tree.
+
+   wff_tptp_next reads the annotated formulas and include directives of a
+   THF, TFF, TCF, FOF, CNF or TPI file one at a time, straight into
+   wff_node, and wff_tptp_print writes such a tree in TPTP syntax.
+
+   TPTP                      tree
+   ~ & | => <=> <~>          NOT AND OR IMPL IFF XOR
+   a <= b, a ~| b, a ~& b    IMPL(b, a), NOT(OR(a, b)), NOT(AND(a, b))
+   = !=                      EQ NE
+   ! ? ^ @+ [X: t, Y]: f     FORALL EXISTS LAMBDA EPSILON, one node for each variable
+   !> ?*                     FORALL EXISTS
+   X                         INDEX of its binder
+   f(a, b), f @ a @ b        CALL(f, a, b)
+   12, -12, 3/4, 1.5E3       the NAME 12, NEG(12), DIV(3, 4), the NAME 1.5E3
+   t > u, t * u, t + u       IMPL MUL ADD in a type, else CALL(>, t, u) and so on
+   c: t                      the NAME c with type_node t
+   a := b                    BINDING(a, b)
+   [a, b] --> [c]            SEQUENT of two CONTEXT
+   [a, b], []                CALL([], a, b), NAME []
+   {$box(#i)} @ (a)          CALL(CONTEXT(CALL($box, CALL(#, i))), a)
+   [.] a, a == b, a << b     CALL([.], a), CALL(==, a, b), CALL(<<, a, b)
+   @-[X]: f                  CALL(@@-, LAMBDA(f))
+   (&), !!, @@+              NAME & and so on
+
+   A name is the text of its token: a lower word, a $word, a number
+   without its sign, a "distinct object", or a 'quoted atom' with its
+   quotes and escapes, except that the quotes go when a word is between
+   them: 'a' is a, and 'A' is the name A, which only quotes can write. So
+   no name of TPTP is [], # or the like, and the atom '12' is not the
+   number 12.
+   A type is whatever follows the colon of c: t or [X: t]. A variable that
+   no quantifier binds gets a FORALL around the whole formula, the first
+   one outermost, and the record counts them: that is how the variables of
+   a clause are bound. $true, $false, $let, $ite and the defined functions
+   are ordinary names and calls.
+
+   The reader takes what the grammar of TPTP 10 allows and is as strict
+   about operators: a & b | c and a => b => c need parentheses. It is
+   more lenient elsewhere: a formula may stand wherever a term may, and
+   ~ a = b is ~ (a = b) in every language. It checks neither types nor
+   roles, and it does not read the # quantifier. */
+
+/* How deep formulas may nest, counting each parenthesis, argument list
+   and negation. A level costs the reader about half a kilobyte of
+   stack. */
+#ifndef WFF_TPTP_MAX_DEPTH
+#define WFF_TPTP_MAX_DEPTH 2000
+#endif
+/* How many variables may be in scope at one place, the free ones of the
+   record included. Each is a binder around that place, so the tree is
+   that much deeper there. The reader takes no stack for them, and the
+   printers some forty bytes each. */
+#ifndef WFF_TPTP_MAX_SCOPE
+#define WFF_TPTP_MAX_SCOPE 50000
+#endif
+
+typedef enum {
+    WFF_TPTP_THF,
+    WFF_TPTP_TFF,
+    WFF_TPTP_TCF,
+    WFF_TPTP_FOF,
+    WFF_TPTP_CNF,
+    WFF_TPTP_TPI,
+    WFF_TPTP_INCLUDE
+} wff_tptp_language;
+static const char *const wff_tptp_languages[] = {"thf", "tff", "tcf", "fof", "cnf", "tpi", "include"};
+
 typedef struct {
     const char *text;
     size_t len;
 } wff_tptp_slice;
-typedef enum {
-    WFF_TPTP_END,
-    WFF_TPTP_BAD,
-    WFF_TPTP_NAME,
-    WFF_TPTP_VARIABLE,
-    WFF_TPTP_QUOTED,
-    WFF_TPTP_DISTINCT,
-    WFF_TPTP_NUMBER,
-    WFF_TPTP_OPERATOR,
-    WFF_TPTP_CALL,
-    WFF_TPTP_LIST,
-    WFF_TPTP_IFF,
-    WFF_TPTP_XOR,
-    WFF_TPTP_IMPL,
-    WFF_TPTP_REV_IMPL,
-    WFF_TPTP_OR,
-    WFF_TPTP_NOR,
-    WFF_TPTP_AND,
-    WFF_TPTP_NAND,
-    WFF_TPTP_NOT,
-    WFF_TPTP_EQ,
-    WFF_TPTP_NE,
-    WFF_TPTP_FORALL,
-    WFF_TPTP_EXISTS,
-    WFF_TPTP_LAMBDA,
-    WFF_TPTP_PI,
-    WFF_TPTP_SIGMA,
-    WFF_TPTP_CHOICE,
-    WFF_TPTP_DESCRIPTION,
-    WFF_TPTP_APPLY,
-    WFF_TPTP_ARROW,
-    WFF_TPTP_PRODUCT,
-    WFF_TPTP_SUM,
-    WFF_TPTP_SUBTYPE,
-    WFF_TPTP_COLON,
-    WFF_TPTP_ASSIGN,
-    WFF_TPTP_SEQUENT,
-    WFF_TPTP_MINUS,
-    WFF_TPTP_LPAR,
-    WFF_TPTP_RPAR,
-    WFF_TPTP_LBRACKET,
-    WFF_TPTP_RBRACKET,
-    WFF_TPTP_COMMA,
-    WFF_TPTP_DOT,
-    WFF_TPTP_KIND_COUNT
-} wff_tptp_kind;
+static inline int wff_tptp_is(wff_tptp_slice s, const char *text) {
+    return s.len == strlen(text) && !memcmp(s.text, text, s.len);
+}
 
-/* Borrowed lexeme for leaves, including quotation marks and escapes.
-   CALL.left = head, CALL.right = argument list; LIST.left = elements.
-   Binders: left = declaration list (variable or COLON), right = body.
-   Unary NOT uses left; infix nodes use left/right. Lists use next.
-   start/end are half-open offsets relative to the input of wff_tptp_read. */
-typedef struct wff_tptp_node {
-    wff_tptp_kind kind;
-    wff_tptp_slice lexeme;
-    size_t start, end;
-    struct wff_tptp_node *left, *right, *next;
-} wff_tptp_node;
-
-typedef enum {
-    WFF_TPTP_CNF,
-    WFF_TPTP_FOF,
-    WFF_TPTP_TFF,
-    WFF_TPTP_THF,
-    WFF_TPTP_INCLUDE
-} wff_tptp_language;
+/* language(name, role-subrole, formula, source, info). or
+   include('file', [selection], space). A slice is the text as written,
+   empty when the record has none. */
 typedef struct {
     wff_tptp_language language;
-    wff_tptp_slice name, role, file;
-    wff_tptp_node *formula, *source, *information, *selection, *role_detail;
-    size_t start, end;
+    wff_tptp_slice name, role, subrole;
+    wff_node *formula;
+    size_t implicit;             /* outermost FORALL nodes that the text does not have */
+    wff_tptp_slice source, info; /* the annotations */
+    wff_tptp_slice file, space;  /* of an include; the file without its quotes */
+    wff_node *selection;         /* of an include: a list of NAME, or NULL for everything */
+    size_t start, end;           /* byte offsets of the record */
 } wff_tptp_record;
+
 typedef enum {
     WFF_TPTP_OK,
-    WFF_TPTP_ERR_TOKEN,
-    WFF_TPTP_ERR_EXPECTED,
-    WFF_TPTP_ERR_ARENA,
-    WFF_TPTP_ERR_DIALECT,
-    WFF_TPTP_ERR_DEPTH,
-    WFF_TPTP_EOF
-} wff_tptp_error_kind;
+    WFF_TPTP_END,    /* no record is left */
+    WFF_TPTP_SYNTAX, /* error.expected says what should be at error.offset */
+    WFF_TPTP_ARENA,  /* out of nodes */
+    WFF_TPTP_DEPTH   /* past WFF_TPTP_MAX_DEPTH or WFF_TPTP_MAX_SCOPE: expected says which */
+} wff_tptp_status;
 typedef struct {
-    wff_tptp_error_kind kind;
+    wff_tptp_status kind;
     size_t offset;
-    wff_tptp_kind found, expected;
+    const char *expected;
 } wff_tptp_error;
-static inline const char *wff_tptp_error_message(wff_tptp_error_kind kind) {
-    switch (kind) {
-    case WFF_TPTP_OK:
-        return "ok";
-    case WFF_TPTP_EOF:
-        return "end of input";
-    case WFF_TPTP_ERR_TOKEN:
-        return "unexpected or invalid token";
-    case WFF_TPTP_ERR_EXPECTED:
-        return "missing expected token";
-    case WFF_TPTP_ERR_ARENA:
-        return "insufficient arena";
-    case WFF_TPTP_ERR_DIALECT:
-        return "unsupported dialect";
-    case WFF_TPTP_ERR_DEPTH:
-        return "nesting limit exceeded";
-    }
-    return "unknown error";
-}
 
+/* A reader. Zero it, set input and limit to the text and nodes and cap
+   to an arena, and call wff_tptp_next until it does not return
+   WFF_TPTP_OK. Each record adds its nodes at n: set n back to 0 once the
+   trees read so far are no longer needed. A record never needs more than
+   twice as many nodes as it has bytes, and seldom a third as many. */
 typedef struct {
-    const char *text;
-    wff_tptp_kind kind;
-    int precedence, right;
-} wff_tptp_op;
-/* Longest match wins. Precedence here is for the shared expression parser,
-   not an assertion that TPTP permits unparenthesized mixed connectives. */
-static const wff_tptp_op wff_tptp_ops[] = {
-    {"<=>", WFF_TPTP_IFF, 3, 0},      {"<~>", WFF_TPTP_XOR, 3, 0},
-    {"=>", WFF_TPTP_IMPL, 4, 1},      {"<=", WFF_TPTP_REV_IMPL, 4, 1},
-    {"|", WFF_TPTP_OR, 5, 0},         {"~|", WFF_TPTP_NOR, 5, 0},
-    {"&", WFF_TPTP_AND, 6, 0},        {"~&", WFF_TPTP_NAND, 6, 0},
-    {"~", WFF_TPTP_NOT, 0, 0},        {"=", WFF_TPTP_EQ, 7, 0},
-    {"!=", WFF_TPTP_NE, 7, 0},        {"!", WFF_TPTP_FORALL, 0, 0},
-    {"?", WFF_TPTP_EXISTS, 0, 0},     {"^", WFF_TPTP_LAMBDA, 0, 0},
-    {"!>", WFF_TPTP_PI, 0, 0},        {"?*", WFF_TPTP_SIGMA, 0, 0},
-    {"@+", WFF_TPTP_CHOICE, 0, 0},    {"@-", WFF_TPTP_DESCRIPTION, 0, 0},
-    {"!!", WFF_TPTP_OPERATOR, 0, 0},  {"??", WFF_TPTP_OPERATOR, 0, 0},
-    {"@@+", WFF_TPTP_OPERATOR, 0, 0}, {"@@-", WFF_TPTP_OPERATOR, 0, 0},
-    {"@=", WFF_TPTP_OPERATOR, 0, 0},  {"@", WFF_TPTP_APPLY, 10, 0},
-    {">", WFF_TPTP_ARROW, 8, 1},      {"*", WFF_TPTP_PRODUCT, 9, 0},
-    {"+", WFF_TPTP_SUM, 9, 0},        {"<<", WFF_TPTP_SUBTYPE, 7, 0},
-    {":", WFF_TPTP_COLON, 2, 1},      {":=", WFF_TPTP_ASSIGN, 2, 1},
-    {"-->", WFF_TPTP_SEQUENT, 1, 0},  {"-", WFF_TPTP_MINUS, 0, 0},
-    {"(", WFF_TPTP_LPAR, 0, 0},       {")", WFF_TPTP_RPAR, 0, 0},
-    {"[", WFF_TPTP_LBRACKET, 0, 0},   {"]", WFF_TPTP_RBRACKET, 0, 0},
-    {",", WFF_TPTP_COMMA, 0, 0},      {".", WFF_TPTP_DOT, 0, 0}};
-static inline const char *wff_tptp_spelling(wff_tptp_kind k) {
-    for (size_t i = 0; i < sizeof wff_tptp_ops / sizeof *wff_tptp_ops; ++i)
-        if (wff_tptp_ops[i].kind == k && k != WFF_TPTP_OPERATOR) return wff_tptp_ops[i].text;
-    return NULL;
-}
-static inline int wff_tptp_precedence(wff_tptp_kind k) {
-    for (size_t i = 0; i < sizeof wff_tptp_ops / sizeof *wff_tptp_ops; ++i)
-        if (wff_tptp_ops[i].kind == k) return wff_tptp_ops[i].precedence;
-    return 0;
-}
-static inline int wff_tptp_right_assoc(wff_tptp_kind k) {
-    for (size_t i = 0; i < sizeof wff_tptp_ops / sizeof *wff_tptp_ops; ++i)
-        if (wff_tptp_ops[i].kind == k) return wff_tptp_ops[i].right;
-    return 0;
-}
-static inline int wff_tptp_is_binder(wff_tptp_kind k) {
-    return k >= WFF_TPTP_FORALL && k <= WFF_TPTP_DESCRIPTION;
-}
-static inline int wff_tptp_is(wff_tptp_slice s, const char *word) {
-    return s.len == strlen(word) && !memcmp(s.text, word, s.len);
-}
-typedef struct {
-    wff_tptp_kind kind;
-    const char *start, *end;
-} wff_tptp_token;
-typedef struct {
-    const char *input, *s, *limit;
-    wff_tptp_token token;
-    wff_tptp_node *arena;
-    size_t used, cap, depth, last;
+    const char *input, *limit;
+    wff_node *nodes;
+    size_t cap, n;
+    size_t next; /* offset of the next record */
     wff_tptp_error error;
-} wff_tptp_parser;
+    /* The rest is the reader's own. */
+    const char *s, *text; /* the end and the start of the current token */
+    size_t len, last;     /* its length; where the token before it ended */
+    int k;                /* its kind: a character or a WFF_T_ value */
+    /* The variables in scope. Until its body is read a binder has in next
+       the one before it in its list, in right the next one of its
+       bucket, and in index one more than the number of quantified
+       variables around it, or 0 when its variable is free. */
+    wff_node *scope;       /* the quantified ones, innermost first */
+    wff_node *implicit;    /* the binders of the free ones, newest first */
+    wff_node *bucket[1024]; /* both by the hash of their name, the free ones last */
+    size_t nscope, nimplicit;
+    int depth, type; /* type: reading a type */
+    wff_tptp_language language;
+} wff_tptp_reader;
 
-static inline int wff_tptp_digit(char c) { return c >= '0' && c <= '9'; }
-static inline int wff_tptp_letter(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+enum {
+    WFF_T_END = 256,
+    WFF_T_BAD,
+    WFF_T_LOWER,       /* a_word and `A_word */
+    WFF_T_UPPER,       /* A_variable */
+    WFF_T_DOLLAR,      /* $word $$word */
+    WFF_T_QUOTED,      /* 'atom' */
+    WFF_T_DISTINCT,    /* "object" */
+    WFF_T_INTEGER,     /* with its sign, as the next two */
+    WFF_T_RATIONAL,
+    WFF_T_REAL,
+    WFF_T_NE,          /* != */
+    WFF_T_IMPL,        /* => */
+    WFF_T_IF,          /* <= */
+    WFF_T_IFF,         /* <=> */
+    WFF_T_XOR,         /* <~> */
+    WFF_T_NOR,         /* ~| */
+    WFF_T_NAND,        /* ~& */
+    WFF_T_GENTZEN,     /* --> */
+    WFF_T_ASSIGN,      /* := */
+    WFF_T_DEFINE,      /* == */
+    WFF_T_SUBTYPE,     /* << */
+    WFF_T_PI,          /* !> */
+    WFF_T_SIGMA,       /* ?* */
+    WFF_T_CHOICE,      /* @+ */
+    WFF_T_DESCRIPTION, /* @- */
+    WFF_T_COMBINATOR,  /* !! ?? @@+ @@- @= */
+    WFF_T_SHORT        /* [.] <.> {.} (.) */
+};
+
+/* How a call is written. */
+typedef enum {
+    WFF_TPTP_APPLY,  /* f(a, b) or f @ a @ b */
+    WFF_TPTP_TUPLE,  /* [a, b] */
+    WFF_TPTP_HASH,   /* #a */
+    WFF_TPTP_PREFIX, /* [.] a */
+    WFF_TPTP_INFIX   /* a == b, a << b, and outside types a > b, a * b, a + b */
+} wff_tptp_form;
+/* The form of the calls of this head, from its name. */
+static inline wff_tptp_form wff_tptp_head(const wff_node *head) {
+    const char *s = head->text;
+    size_t len = head->len;
+    if (head->kind != WFF_NAME) return WFF_TPTP_APPLY;
+    if (len == 1 && *s == '#') return WFF_TPTP_HASH;
+    if (len == 2 && s[0] == '[' && s[1] == ']') return WFF_TPTP_TUPLE;
+    if (len == 3 && s[1] == '.' && (*s == '[' || *s == '<' || *s == '{' || *s == '('))
+        return WFF_TPTP_PREFIX;
+    if (len == 1 ? *s == '>' || *s == '*' || *s == '+'
+                 : len == 2 && s[0] == s[1] && (*s == '=' || *s == '<'))
+        return WFF_TPTP_INFIX;
+    return WFF_TPTP_APPLY;
 }
-static inline int wff_tptp_wordchar(char c) {
-    return wff_tptp_letter(c) || wff_tptp_digit(c) || c == '_';
+
+/* Reading. */
+
+static inline int wff_tptp_word(unsigned char c) {
+    return wff_letter(c) || wff_digit(c) || c == '_';
 }
-static inline int wff_tptp_space(char c) { return c && strchr(" \t\r\n\v\f", c) != NULL; }
-static inline int wff_tptp_match(const char *s, const char *end, const char *word) {
-    size_t n = strlen(word);
-    return n <= (size_t)(end - s) && !memcmp(s, word, n);
+/* The end of the number whose digits start at s. */
+static inline const char *wff_tptp_number(const char *s, const char *limit, int *kind) {
+    *kind = WFF_T_INTEGER;
+    s = wff_digits(s, limit);
+    if (limit - s > 1 && *s == '/' && wff_digit((unsigned char)s[1])) {
+        *kind = WFF_T_RATIONAL;
+        return wff_digits(s + 1, limit);
+    }
+    if (limit - s > 1 && *s == '.' && wff_digit((unsigned char)s[1])) {
+        *kind = WFF_T_REAL;
+        s = wff_digits(s + 1, limit);
+    }
+    if (s < limit && (*s == 'e' || *s == 'E')) {
+        const char *e = s + 1;
+        if (e < limit && (*e == '+' || *e == '-')) ++e;
+        if (e < limit && wff_digit((unsigned char)*e)) {
+            *kind = WFF_T_REAL;
+            s = wff_digits(e, limit);
+        }
+    }
+    return s;
 }
-static inline void wff_tptp_lex(wff_tptp_parser *p) {
-    const char *s = p->s, *start, *end = p->limit;
-    wff_tptp_kind k = WFF_TPTP_BAD;
-    size_t best = 0;
-    p->last = p->token.end ? (size_t)(p->token.end - p->input) : 0;
+/* Whether the bytes at s are a then b. */
+static inline int wff_tptp_at(const char *s, const char *limit, char a, char b) {
+    return limit - s > 1 && s[0] == a && s[1] == b;
+}
+/* Move to the next token. */
+static inline void wff_tptp_lex(wff_tptp_reader *r) {
+    const char *s = r->s, *limit = r->limit, *e;
+    unsigned char c;
+    int k;
+    r->last = (size_t)(s - r->input);
     for (;;) {
-        while (s < end && wff_tptp_space(*s))
+        while (s < limit && wff_space((unsigned char)*s))
             ++s;
-        if (s < end && *s == '%') {
-            while (s < end && *s != '\n')
-                ++s;
-        } else if (wff_tptp_match(s, end, "/*")) {
-            start = s;
-            s += 2;
-            while (s < end && !wff_tptp_match(s, end, "*/"))
-                ++s;
-            if (s == end) {
-                p->token = (wff_tptp_token){WFF_TPTP_BAD, start, s};
-                p->s = s;
-                return;
+        if (s < limit && *s == '%') {
+            e = memchr(s, '\n', (size_t)(limit - s));
+            s = e ? e + 1 : limit;
+        } else if (wff_tptp_at(s, limit, '/', '*')) {
+            for (s += 2; s < limit && !wff_tptp_at(s, limit, '*', '/'); ++s) {
             }
-            s += 2;
+            s = s < limit ? s + 2 : limit;
         } else
             break;
     }
-    start = s;
-    if (s == end)
-        k = WFF_TPTP_END;
-    else if (*s == '\'' || *s == '"') {
-        char quote = *s++;
-        while (s < end && *s && *s != '\n' && *s != '\r') {
-            if (*s == quote) {
-                ++s;
-                k = quote == '\'' ? WFF_TPTP_QUOTED : WFF_TPTP_DISTINCT;
+    r->text = s;
+    if (s == limit) {
+        r->k = WFF_T_END;
+        r->len = 0;
+        r->s = s;
+        return;
+    }
+    k = c = (unsigned char)*s++;
+    if (wff_letter(c)) {
+        k = c >= 'a' ? WFF_T_LOWER : WFF_T_UPPER;
+        while (s < limit && wff_tptp_word((unsigned char)*s))
+            ++s;
+    } else if (wff_digit(c))
+        s = wff_tptp_number(s - 1, limit, &k);
+    else
+        switch (c) {
+        case '$':
+            if (s < limit && *s == '$') ++s;
+            for (e = s; s < limit && wff_tptp_word((unsigned char)*s); ++s) {
+            }
+            k = s > e ? WFF_T_DOLLAR : WFF_T_BAD;
+            break;
+        case '\'':
+        case '"':
+            for (; s < limit && *s != (char)c; ++s)
+                if (*s == '\\' && limit - s > 1) ++s;
+            k = s == limit ? WFF_T_BAD : c == '"' ? WFF_T_DISTINCT : WFF_T_QUOTED;
+            if (s < limit) ++s;
+            break;
+        case '`':
+            k = WFF_T_BAD;
+            if (s < limit && *s >= 'A' && *s <= 'Z') {
+                k = WFF_T_LOWER;
+                while (s < limit && wff_tptp_word((unsigned char)*s))
+                    ++s;
+            }
+            break;
+        case '(':
+        case '[':
+        case '{':
+            if (wff_tptp_at(s, limit, '.', c == '(' ? ')' : (char)(c + 2))) s += 2, k = WFF_T_SHORT;
+            break;
+        case '<':
+            if (wff_tptp_at(s, limit, '=', '>'))
+                s += 2, k = WFF_T_IFF;
+            else if (wff_tptp_at(s, limit, '~', '>'))
+                s += 2, k = WFF_T_XOR;
+            else if (wff_tptp_at(s, limit, '.', '>'))
+                s += 2, k = WFF_T_SHORT;
+            else if (s < limit && (*s == '=' || *s == '<'))
+                k = *s++ == '=' ? WFF_T_IF : WFF_T_SUBTYPE;
+            else
+                k = WFF_T_BAD;
+            break;
+        case '=':
+            if (s < limit && (*s == '>' || *s == '=')) k = *s++ == '>' ? WFF_T_IMPL : WFF_T_DEFINE;
+            break;
+        case '!':
+            if (s < limit && (*s == '=' || *s == '>' || *s == '!'))
+                k = *s == '=' ? WFF_T_NE : *s == '>' ? WFF_T_PI : WFF_T_COMBINATOR, ++s;
+            break;
+        case '?':
+            if (s < limit && (*s == '*' || *s == '?')) k = *s++ == '*' ? WFF_T_SIGMA : WFF_T_COMBINATOR;
+            break;
+        case '~':
+            if (s < limit && (*s == '|' || *s == '&')) k = *s++ == '|' ? WFF_T_NOR : WFF_T_NAND;
+            break;
+        case '@':
+            if (wff_tptp_at(s, limit, '@', '+') || wff_tptp_at(s, limit, '@', '-'))
+                s += 2, k = WFF_T_COMBINATOR;
+            else if (s < limit && (*s == '+' || *s == '-' || *s == '='))
+                k = *s == '+' ? WFF_T_CHOICE : *s == '-' ? WFF_T_DESCRIPTION : WFF_T_COMBINATOR, ++s;
+            break;
+        case ':':
+            if (s < limit && *s == '=') ++s, k = WFF_T_ASSIGN;
+            break;
+        case '-':
+            if (wff_tptp_at(s, limit, '-', '>')) {
+                s += 2, k = WFF_T_GENTZEN;
                 break;
             }
-            if (*s == '\\' && s + 1 < end && s[1] && s[1] != '\n' && s[1] != '\r') ++s;
-            ++s;
+            /* fall through */
+        case '+':
+            if (s < limit && wff_digit((unsigned char)*s)) s = wff_tptp_number(s, limit, &k);
+            break;
+        case ')':
+        case ']':
+        case '}':
+        case ',':
+        case '.':
+        case '&':
+        case '|':
+        case '^':
+        case '>':
+        case '*':
+        case '#':
+            break;
+        default:
+            k = WFF_T_BAD;
         }
-    } else if (wff_tptp_digit(*s) ||
-               ((*s == '+' || *s == '-') && s + 1 < end && wff_tptp_digit(s[1]))) {
-        if (*s == '+' || *s == '-') ++s;
-        do
-            ++s;
-        while (s < end && wff_tptp_digit(*s));
-        if (end - s > 1 && *s == '/' && wff_tptp_digit(s[1])) {
-            ++s;
-            do
-                ++s;
-            while (s < end && wff_tptp_digit(*s));
-        } else {
-            if (end - s > 1 && *s == '.' && wff_tptp_digit(s[1])) {
-                ++s;
-                do
-                    ++s;
-                while (s < end && wff_tptp_digit(*s));
-            }
-            if (s < end && (*s == 'e' || *s == 'E')) {
-                ++s;
-                if (s < end && (*s == '+' || *s == '-')) ++s;
-                if (s == end || !wff_tptp_digit(*s)) {
-                    p->token = (wff_tptp_token){WFF_TPTP_BAD, start, s};
-                    p->s = s;
-                    return;
-                }
-                do
-                    ++s;
-                while (s < end && wff_tptp_digit(*s));
-            }
-        }
-        k = WFF_TPTP_NUMBER;
-    } else if (wff_tptp_letter(*s) || *s == '_' || *s == '$') {
-        k = (*s >= 'A' && *s <= 'Z') || *s == '_' ? WFF_TPTP_VARIABLE : WFF_TPTP_NAME;
-        if (*s == '$') {
-            ++s;
-            if (s < end && *s == '$') ++s;
-            if (s == end || !wff_tptp_letter(*s)) k = WFF_TPTP_BAD;
-        }
-        while (s < end && wff_tptp_wordchar(*s))
-            ++s;
-    } else {
-        for (size_t i = 0; i < sizeof wff_tptp_ops / sizeof *wff_tptp_ops; ++i) {
-            size_t n = strlen(wff_tptp_ops[i].text);
-            if (n > best && wff_tptp_match(s, end, wff_tptp_ops[i].text)) {
-                best = n;
-                k = wff_tptp_ops[i].kind;
-            }
-        }
-        s += best ? best : 1;
+    r->k = k;
+    r->len = (size_t)(s - r->text);
+    r->s = s;
+}
+/* The kind of the token after the current one. */
+static inline int wff_tptp_peek(wff_tptp_reader *r) {
+    const char *s = r->s, *text = r->text;
+    size_t len = r->len, last = r->last;
+    int k = r->k, next;
+    wff_tptp_lex(r);
+    next = r->k;
+    r->s = s, r->text = text, r->len = len, r->last = last, r->k = k;
+    return next;
+}
+static inline int wff_tptp_take(wff_tptp_reader *r, int k) {
+    if (r->k != k) return 0;
+    wff_tptp_lex(r);
+    return 1;
+}
+/* Record the first error, at the current token. Always returns 0. */
+static inline int wff_tptp_fail(wff_tptp_reader *r, wff_tptp_status kind, const char *expected) {
+    if (r->error.kind == WFF_TPTP_OK) {
+        r->error.kind = kind;
+        r->error.offset = (size_t)(r->text - r->input);
+        r->error.expected = expected;
     }
-    p->s = s;
-    p->token = (wff_tptp_token){k, start, s};
-}
-static inline wff_tptp_slice wff_tptp_slice_token(wff_tptp_token t) {
-    return (wff_tptp_slice){t.start, (size_t)(t.end - t.start)};
-}
-static inline int wff_tptp_error_set(wff_tptp_parser *p, wff_tptp_error_kind e,
-                                     wff_tptp_kind expected) {
-    if (p->error.kind == WFF_TPTP_OK)
-        p->error =
-            (wff_tptp_error){e, (size_t)(p->token.start - p->input), p->token.kind, expected};
     return 0;
 }
-static inline int wff_tptp_take(wff_tptp_parser *p, wff_tptp_kind k) {
-    if (p->token.kind != k) return 0;
-    wff_tptp_lex(p);
-    return 1;
+static inline int wff_tptp_expect(wff_tptp_reader *r, int k, const char *what) {
+    return wff_tptp_take(r, k) || wff_tptp_fail(r, WFF_TPTP_SYNTAX, what);
 }
-static inline int wff_tptp_expect(wff_tptp_parser *p, wff_tptp_kind k) {
-    return wff_tptp_take(p, k) || wff_tptp_error_set(p, WFF_TPTP_ERR_EXPECTED, k);
+/* Go one level deeper, if the limit allows. */
+static inline int wff_tptp_deeper(wff_tptp_reader *r) {
+    return r->depth++ < WFF_TPTP_MAX_DEPTH || wff_tptp_fail(r, WFF_TPTP_DEPTH, "less nesting");
 }
-static inline wff_tptp_node *wff_tptp_new(wff_tptp_parser *p, wff_tptp_kind k, wff_tptp_token t) {
-    if (p->used == p->cap) {
-        wff_tptp_error_set(p, WFF_TPTP_ERR_ARENA, WFF_TPTP_BAD);
+/* Whether one more variable may come in scope. */
+static inline int wff_tptp_room(wff_tptp_reader *r) {
+    return r->nscope + r->nimplicit < WFF_TPTP_MAX_SCOPE ||
+           wff_tptp_fail(r, WFF_TPTP_DEPTH, "fewer variables");
+}
+/* Where the variables with this name start in the table. */
+static inline wff_node **wff_tptp_bucket(wff_tptp_reader *r, const char *text, size_t len) {
+    size_t hash = len;
+    while (len--)
+        hash = hash * 31 + (unsigned char)*text++;
+    return &r->bucket[hash % (sizeof r->bucket / sizeof *r->bucket)];
+}
+/* Take the variables of a list out of the table: nothing else is in it. */
+static inline void wff_tptp_forget(wff_tptp_reader *r, const wff_node *b) {
+    for (; b; b = b->next)
+        *wff_tptp_bucket(r, b->text, b->len) = NULL;
+}
+/* A new node that spans the current token. */
+static inline wff_node *wff_tptp_new(wff_tptp_reader *r, wff_kind kind) {
+    wff_node *n;
+    if (r->n == r->cap) {
+        wff_tptp_fail(r, WFF_TPTP_ARENA, NULL);
         return NULL;
     }
-    wff_tptp_node *n = &p->arena[p->used++];
-    *n = (wff_tptp_node){
-        .kind = k, .start = (size_t)(t.start - p->input), .end = (size_t)(t.end - p->input)};
+    n = &r->nodes[r->n++];
+    memset(n, 0, sizeof *n);
+    n->kind = kind;
+    n->start = (size_t)(r->text - r->input);
+    n->end = n->start + r->len;
     return n;
 }
-static inline wff_tptp_node *wff_tptp_expr(wff_tptp_parser *p, int min);
-static inline int wff_tptp_list(wff_tptp_parser *p, wff_tptp_node **tail, wff_tptp_kind close) {
-    if (wff_tptp_take(p, close)) return 1;
+static inline wff_node *wff_tptp_name(wff_tptp_reader *r, const char *text, size_t len) {
+    wff_node *n = wff_tptp_new(r, WFF_NAME);
+    if (n) {
+        n->text = text;
+        n->len = len;
+    }
+    return n;
+}
+/* The current variable: the index of its quantifier, or else of the
+   binder that will go around the formula. Such an index is settled when
+   the record ends; until then right points to that binder. */
+static inline wff_node *wff_tptp_variable(wff_tptp_reader *r) {
+    wff_node *n = wff_tptp_new(r, WFF_INDEX), *b, **link = wff_tptp_bucket(r, r->text, r->len);
+    if (!n) return NULL;
+    for (; (b = *link) && (b->len != r->len || memcmp(b->text, r->text, r->len)); link = &b->right) {
+    }
+    if (b && b->index) {
+        n->index = r->nscope - b->index;
+        return n;
+    }
+    if (!b) {
+        if (!wff_tptp_room(r) || !(b = wff_tptp_new(r, WFF_FORALL))) return NULL;
+        b->text = r->text;
+        b->len = r->len;
+        b->next = r->implicit;
+        r->implicit = *link = b;
+        ++r->nimplicit;
+    }
+    n->index = r->nscope;
+    n->right = b;
+    return n;
+}
+/* A number without its sign: a name like any other, under a NEG when
+   negative. */
+static inline wff_node *wff_tptp_numeral(wff_tptp_reader *r, const char *text, size_t len,
+                                         int negative) {
+    wff_node *n = wff_tptp_new(r, WFF_NAME), *neg;
+    if (!n) return NULL;
+    while (len > 1 && *text == '0' && wff_digit((unsigned char)text[1]))
+        ++text, --len;
+    n->text = text;
+    n->len = len;
+    if (!negative) return n;
+    if ((neg = wff_tptp_new(r, WFF_NEG))) neg->left = n;
+    return neg;
+}
+static inline wff_node *wff_tptp_formula(wff_tptp_reader *r);
+static inline wff_node *wff_tptp_binary(wff_tptp_reader *r);
+/* Formulas separated by commas, up to the closing token. Returns the end
+   of the list. */
+static inline wff_node **wff_tptp_list(wff_tptp_reader *r, wff_node **tail, int close,
+                                       const char *what) {
     do {
-        if (!(*tail = wff_tptp_expr(p, 0))) return 0;
+        if (!(*tail = wff_tptp_formula(r))) return NULL;
         tail = &(*tail)->next;
-    } while (wff_tptp_take(p, WFF_TPTP_COMMA));
-    return wff_tptp_expect(p, close);
+    } while (wff_tptp_take(r, ','));
+    return wff_tptp_expect(r, close, what) ? tail : NULL;
 }
-/* Parse a unitary expression and its explicit applications. */
-static inline wff_tptp_node *wff_tptp_prefix(wff_tptp_parser *p) {
-    wff_tptp_token t = p->token;
-    wff_tptp_kind k = t.kind;
-    wff_tptp_node *a, *n;
-    if (k == WFF_TPTP_LPAR) {
-        wff_tptp_lex(p);
-        /* Connectives can themselves be THF terms, e.g. (&) @ p @ q. */
-        wff_tptp_token op = p->token;
-        wff_tptp_parser look = *p;
-        if (wff_tptp_precedence(op.kind) || wff_tptp_is_binder(op.kind) ||
-            op.kind == WFF_TPTP_NOT) {
-            wff_tptp_lex(&look);
-            if (look.token.kind == WFF_TPTP_RPAR) {
-                if (!(a = wff_tptp_new(p, WFF_TPTP_OPERATOR, op))) return NULL;
-                a->lexeme = wff_tptp_slice_token(op);
-                wff_tptp_lex(p);
-                goto group_end;
+/* A term: a name, a variable or a number, with its arguments if any, or
+   something between brackets. */
+static inline wff_node *wff_tptp_atom(wff_tptp_reader *r) {
+    wff_node *n = NULL, *head;
+    const char *text = r->text, *slash;
+    size_t start = (size_t)(text - r->input), len = r->len, i;
+    int k = r->k, functor = 0;
+    switch (k) {
+    case '(':
+        wff_tptp_lex(r);
+        k = r->k;
+        /* (&) is the connective as a term. */
+        if (k == '&' || k == '|' || k == '=' || (k >= WFF_T_NE && k <= WFF_T_NAND) ||
+            ((k == '~' || k == WFF_T_SHORT) && wff_tptp_peek(r) == ')')) {
+            n = wff_tptp_name(r, r->text, r->len);
+            wff_tptp_lex(r);
+        } else
+            n = wff_tptp_formula(r);
+        if (!n || !wff_tptp_expect(r, ')', "')'")) return NULL;
+        n->start = start;
+        break;
+    case '[':
+        if (!(n = wff_tptp_name(r, "[]", 2))) return NULL;
+        wff_tptp_lex(r);
+        if (wff_tptp_take(r, ']')) break;
+        head = n;
+        if (!(n = wff_tptp_new(r, WFF_CALL))) return NULL;
+        n->left = head;
+        n->start = start;
+        if (!wff_tptp_list(r, &n->right, ']', "']'")) return NULL;
+        break;
+    case '{':
+        if (!(n = wff_tptp_new(r, WFF_CONTEXT))) return NULL;
+        wff_tptp_lex(r);
+        if (!wff_tptp_list(r, &n->left, '}', "'}'")) return NULL;
+        /* Outside THF {$box} @ (a, b) is an atom, the arguments in one list. */
+        if (r->language != WFF_TPTP_THF && r->k == '@' && wff_tptp_peek(r) == '(') {
+            wff_tptp_lex(r);
+            functor = 1;
+        }
+        break;
+    case '#':
+        if (!wff_tptp_deeper(r) || !(n = wff_tptp_new(r, WFF_CALL)) ||
+            !(n->left = wff_tptp_name(r, "#", 1)))
+            return NULL;
+        wff_tptp_lex(r);
+        if (!(n->right = wff_tptp_atom(r))) return NULL;
+        break;
+    case WFF_T_UPPER:
+        n = wff_tptp_variable(r);
+        functor = 1;
+        wff_tptp_lex(r);
+        break;
+    case WFF_T_DOLLAR:
+        n = wff_tptp_name(r, text, len);
+        functor = 1;
+        wff_tptp_lex(r);
+        break;
+    case WFF_T_QUOTED:
+        /* 'a' is a. */
+        if (len > 2 && wff_letter((unsigned char)text[1])) {
+            for (i = 2; i < len - 1 && wff_tptp_word((unsigned char)text[i]); ++i) {
             }
+            if (i == len - 1) ++text, len -= 2;
         }
-        if (!(a = wff_tptp_expr(p, 0))) return NULL;
-    group_end:
-        a->start = (size_t)(t.start - p->input);
-        a->end = (size_t)(p->token.end - p->input);
-        if (!wff_tptp_expect(p, WFF_TPTP_RPAR)) return NULL;
-    } else if (k == WFF_TPTP_LBRACKET) {
-        if (!(a = wff_tptp_new(p, WFF_TPTP_LIST, t))) return NULL;
-        wff_tptp_lex(p);
-        if (!wff_tptp_list(p, &a->left, WFF_TPTP_RBRACKET)) return NULL;
-        a->end = p->last;
-    } else if (wff_tptp_is_binder(k)) {
-        if (!(a = wff_tptp_new(p, k, t))) return NULL;
-        wff_tptp_lex(p);
-        if (!wff_tptp_expect(p, WFF_TPTP_LBRACKET) ||
-            !wff_tptp_list(p, &a->left, WFF_TPTP_RBRACKET) || !wff_tptp_expect(p, WFF_TPTP_COLON))
+        /* fall through */
+    case WFF_T_LOWER:
+    case WFF_T_DISTINCT:
+        functor = 1;
+        /* fall through */
+    case WFF_T_COMBINATOR:
+        n = wff_tptp_name(r, text, len);
+        wff_tptp_lex(r);
+        break;
+    case WFF_T_INTEGER:
+    case WFF_T_REAL:
+    case WFF_T_RATIONAL:
+        i = *text == '-' || *text == '+';
+        slash = k == WFF_T_RATIONAL ? memchr(text, '/', len) : text + len;
+        if (!(n = wff_tptp_numeral(r, text + i, (size_t)(slash - text) - i, *text == '-')))
             return NULL;
-        if (!a->left) {
-            wff_tptp_error_set(p, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_VARIABLE);
-            return NULL;
-        }
-        for (n = a->left; n; n = n->next)
-            if (n->kind != WFF_TPTP_VARIABLE &&
-                !(n->kind == WFF_TPTP_COLON && n->left->kind == WFF_TPTP_VARIABLE)) {
-                wff_tptp_error_set(p, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_VARIABLE);
+        if (k == WFF_T_RATIONAL) {
+            head = n;
+            if (!(n = wff_tptp_new(r, WFF_DIV))) return NULL;
+            n->left = head;
+            if (!(n->right = wff_tptp_numeral(r, slash + 1, (size_t)(text + len - slash) - 1, 0)))
                 return NULL;
-            }
-        /* TPTP quantifiers bind a unitary formula, not a greedy dotted body. */
-        if (!(a->right = wff_tptp_expr(p, 7))) return NULL;
-        a->end = a->right->end;
-        return a;
-    } else if (k == WFF_TPTP_NOT) {
-        if (!(a = wff_tptp_new(p, k, t))) return NULL;
-        wff_tptp_lex(p);
-        if (!(a->left = wff_tptp_expr(p, 7))) return NULL;
-        a->end = a->left->end;
-        return a;
-    } else if (k == WFF_TPTP_NAME || k == WFF_TPTP_VARIABLE || k == WFF_TPTP_QUOTED ||
-               k == WFF_TPTP_DISTINCT || k == WFF_TPTP_NUMBER || k == WFF_TPTP_OPERATOR) {
-        if (!(a = wff_tptp_new(p, k, t))) return NULL;
-        a->lexeme = wff_tptp_slice_token(t);
-        wff_tptp_lex(p);
-    } else {
-        wff_tptp_error_set(p, WFF_TPTP_ERR_TOKEN, WFF_TPTP_BAD);
-        return NULL;
+        }
+        wff_tptp_lex(r);
+        break;
+    default:
+        wff_tptp_fail(r, WFF_TPTP_SYNTAX, "a formula");
     }
-    while (p->token.kind == WFF_TPTP_LPAR) {
-        if (!(n = wff_tptp_new(p, WFF_TPTP_CALL, p->token))) return NULL;
-        n->left = a;
+    if (n && functor && r->k == '(') {
+        head = n;
+        if (!(n = wff_tptp_new(r, WFF_CALL))) return NULL;
+        n->left = head;
+        n->start = start;
+        wff_tptp_lex(r);
+        if (!wff_tptp_list(r, &n->right, ')', "')'")) return NULL;
+    }
+    if (n) n->end = r->last;
+    return n;
+}
+/* A negation, or with a name the call of a constant, at *slot. Returns
+   where its operand goes. */
+static inline wff_node **wff_tptp_prefix(wff_tptp_reader *r, wff_node **slot, const char *name,
+                                         size_t len) {
+    wff_node *n = wff_tptp_deeper(r) ? wff_tptp_new(r, name ? WFF_CALL : WFF_NOT) : NULL;
+    if (!n || (name && !(n->left = wff_tptp_name(r, name, len)))) return NULL;
+    *slot = n;
+    return name ? &n->right : &n->left;
+}
+/* The variables of a quantifier, [X: t, Y]:, each a binder at *slot and
+   in scope from there on. Returns where the body goes. */
+static inline wff_node **wff_tptp_variables(wff_tptp_reader *r, wff_kind kind, wff_node **slot) {
+    if (!wff_tptp_expect(r, '[', "'['")) return NULL;
+    do {
+        wff_node *b, **bucket;
+        int type = r->type;
+        if (r->k != WFF_T_UPPER) {
+            wff_tptp_fail(r, WFF_TPTP_SYNTAX, "a variable");
+            return NULL;
+        }
+        if (!wff_tptp_room(r) || !(b = wff_tptp_new(r, kind))) return NULL;
+        b->text = r->text;
+        b->len = r->len;
+        wff_tptp_lex(r);
+        if (wff_tptp_take(r, ':')) {
+            r->type = 1;
+            b->type_node = wff_tptp_binary(r);
+            r->type = type;
+            if (!b->type_node) return NULL;
+        }
+        *slot = b;
+        slot = &b->left;
+        bucket = wff_tptp_bucket(r, b->text, b->len);
+        b->right = *bucket;
+        b->next = r->scope;
+        b->index = ++r->nscope;
+        r->scope = *bucket = b;
+    } while (wff_tptp_take(r, ','));
+    return wff_tptp_expect(r, ']', "']'") && wff_tptp_expect(r, ':', "':'") ? slot : NULL;
+}
+/* A unit: negations and quantifiers, then an atom or an equation. A
+   quantifier binds no further than that, except in TCF, where it binds
+   the rest of the clause. The prefixes are read in a loop, so they cost
+   no stack. */
+static inline wff_node *wff_tptp_unit(wff_tptp_reader *r) {
+    wff_node *root = NULL, **slot = &root, *n, *b, *scope = r->scope;
+    int depth = r->depth, whole = 0;
+    while (slot && !whole) {
+        int k = r->k;
+        wff_kind kind = k == '!' || k == WFF_T_PI                ? WFF_FORALL
+                        : k == '?' || k == WFF_T_SIGMA           ? WFF_EXISTS
+                        : k == '^' || k == WFF_T_DESCRIPTION     ? WFF_LAMBDA
+                        : k == WFF_T_CHOICE                      ? WFF_EPSILON
+                                                                 : WFF_END;
+        if (k == '~' || k == WFF_T_SHORT) {
+            /* [.] a applies the constant [.]. */
+            slot = wff_tptp_prefix(r, slot, k == '~' ? NULL : r->text, r->len);
+            wff_tptp_lex(r);
+        } else if (kind != WFF_END) {
+            /* @-[X]: a is @@- @ (^[X]: a). */
+            if (k == WFF_T_DESCRIPTION) slot = wff_tptp_prefix(r, slot, "@@-", 3);
+            wff_tptp_lex(r);
+            if (slot) slot = wff_tptp_variables(r, kind, slot);
+            whole = r->language == WFF_TPTP_TCF;
+        } else
+            break;
+    }
+    n = !slot ? NULL : whole ? wff_tptp_binary(r) : wff_tptp_atom(r);
+    if (n && !whole && (r->k == '=' || r->k == WFF_T_NE)) {
+        wff_node *equation = wff_tptp_new(r, r->k == '=' ? WFF_EQ : WFF_NE);
+        wff_tptp_lex(r);
+        if (!equation || !(equation->right = wff_tptp_atom(r))) return NULL;
+        equation->left = n;
+        equation->start = n->start;
+        equation->end = r->last;
+        n = equation;
+    }
+    if (!n) return NULL;
+    /* The variables go out of scope, and the prefixes end where their
+       operand does. */
+    while ((b = r->scope) != scope) {
+        *wff_tptp_bucket(r, b->text, b->len) = b->right;
+        r->scope = b->next;
+        b->right = b->next = NULL;
+        b->index = 0;
+        --r->nscope;
+    }
+    *slot = n;
+    for (b = root; b != n; b = b->kind == WFF_CALL ? b->right : b->left)
+        b->end = n->end;
+    r->depth = depth;
+    return root;
+}
+/* The node of an infix operator whose left operand is given: of this
+   kind, or with a name the call of that constant. Returns where its right
+   operand goes. */
+static inline wff_node **wff_tptp_join(wff_tptp_reader *r, wff_kind kind, const char *name,
+                                       wff_node *left, wff_node **out) {
+    wff_node *n = wff_tptp_new(r, name ? WFF_CALL : kind);
+    if (!n) return NULL;
+    n->start = left->start;
+    *out = n;
+    if (!name) {
+        n->left = left;
+        return &n->right;
+    }
+    if (!(n->left = wff_tptp_name(r, name, strlen(name)))) return NULL;
+    n->right = left;
+    return &left->next;
+}
+/* Units joined by connectives: a chain of & or of |, an application
+   f @ a @ b, a pair around => or the like, or a type made with >, * or
+   +. Mixing them takes parentheses. */
+static inline wff_node *wff_tptp_binary(wff_tptp_reader *r) {
+    wff_node *a = wff_tptp_unit(r), *n, *b, **slot, **top = &a;
+    int k = r->k, depth = r->depth;
+    if (!a) return NULL;
+    switch (k) {
+    case '&':
+    case '|':
+    case '*':
+    case '+':
+        /* A chain nests to the left. */
+        do {
+            wff_kind kind = k == '&' ? WFF_AND : k == '|' ? WFF_OR : k == '*' ? WFF_MUL : WFF_ADD;
+            const char *name = r->type || k == '&' || k == '|' ? NULL : k == '*' ? "*" : "+";
+            if ((name && !wff_tptp_deeper(r)) || !(slot = wff_tptp_join(r, kind, name, a, &n)))
+                return NULL;
+            wff_tptp_lex(r);
+            if (!(*slot = wff_tptp_unit(r))) return NULL;
+            n->end = r->last;
+            a = n;
+        } while (r->k == k);
+        break;
+    case '>':
+        /* a > b > c nests to the right. */
+        do {
+            if (!wff_tptp_deeper(r) ||
+                !(slot = wff_tptp_join(r, WFF_IMPL, r->type ? NULL : ">", *top, &n)))
+                return NULL;
+            *top = n;
+            wff_tptp_lex(r);
+            if (!(*slot = wff_tptp_unit(r))) return NULL;
+            top = slot;
+        } while (r->k == '>');
+        for (n = a; n != *top; n = n->kind == WFF_IMPL ? n->right : n->right->next)
+            n->end = r->last;
+        break;
+    case '@':
+        /* f @ a @ b is one call, and so are f(a) @ b and (f @ a) @ b. */
+        if (a->kind != WFF_CALL || wff_tptp_head(a->left) != WFF_TPTP_APPLY) {
+            if (!(n = wff_tptp_new(r, WFF_CALL))) return NULL;
+            n->left = a;
+            n->start = a->start;
+            a = n;
+        }
+        for (slot = &a->right; *slot; slot = &(*slot)->next) {
+        }
+        while (wff_tptp_take(r, '@')) {
+            if (!(*slot = wff_tptp_unit(r))) return NULL;
+            slot = &(*slot)->next;
+        }
+        a->end = r->last;
+        break;
+    case WFF_T_IMPL:
+    case WFF_T_IF:
+    case WFF_T_IFF:
+    case WFF_T_XOR:
+    case WFF_T_NOR:
+    case WFF_T_NAND:
+        n = wff_tptp_new(r, k == WFF_T_IFF    ? WFF_IFF
+                            : k == WFF_T_XOR  ? WFF_XOR
+                            : k == WFF_T_NOR  ? WFF_OR
+                            : k == WFF_T_NAND ? WFF_AND
+                                              : WFF_IMPL);
+        wff_tptp_lex(r);
+        if (!n || !(b = wff_tptp_unit(r))) return NULL;
+        n->left = k == WFF_T_IF ? b : a;
+        n->right = k == WFF_T_IF ? a : b;
         n->start = a->start;
-        wff_tptp_lex(p);
-        if (!wff_tptp_list(p, &n->right, WFF_TPTP_RPAR)) return NULL;
-        n->end = p->last;
+        n->end = r->last;
         a = n;
+        if (k == WFF_T_NOR || k == WFF_T_NAND) {
+            if (!(n = wff_tptp_new(r, WFF_NOT))) return NULL;
+            n->left = a;
+            n->start = a->start;
+            n->end = a->end;
+            a = n;
+        }
+        break;
     }
+    r->depth = depth;
     return a;
 }
-static inline wff_tptp_node *wff_tptp_expr(wff_tptp_parser *p, int min) {
-    wff_tptp_node *a, *n;
-    int prec;
-    if (p->depth >= 512) {
-        wff_tptp_error_set(p, WFF_TPTP_ERR_DEPTH, WFF_TPTP_BAD);
-        return NULL;
-    }
-    ++p->depth;
-    a = wff_tptp_prefix(p);
-    while (a && (prec = wff_tptp_precedence(p->token.kind)) && prec >= min) {
-        wff_tptp_token t = p->token;
-        if (!(n = wff_tptp_new(p, t.kind, t))) {
-            a = NULL;
-            break;
+/* A side of a sequent: the members of the tuple, as a context. */
+static inline wff_node *wff_tptp_side(wff_tptp_reader *r, wff_node *tuple) {
+    wff_node *c = wff_tptp_new(r, WFF_CONTEXT);
+    if (!c) return NULL;
+    c->start = tuple->start;
+    c->end = tuple->end;
+    if (tuple->kind == WFF_CALL && wff_tptp_head(tuple->left) == WFF_TPTP_TUPLE)
+        c->left = tuple->right;
+    else if (wff_tptp_head(tuple) != WFF_TPTP_TUPLE)
+        c->left = tuple;
+    return c;
+}
+/* A formula, and around it the forms that bind loosest: c: type,
+   a := b, a == b, a << b and [a] --> [b]. */
+static inline wff_node *wff_tptp_formula(wff_tptp_reader *r) {
+    wff_node *a, *b, *n = NULL, **slot = NULL;
+    int k, type = r->type;
+    if (!wff_tptp_deeper(r) || !(a = wff_tptp_binary(r))) return NULL;
+    k = r->k;
+    if (k == ':') {
+        if (a->kind != WFF_NAME || a->type_node) {
+            wff_tptp_fail(r, WFF_TPTP_SYNTAX, "a name before ':'");
+            return NULL;
         }
-        wff_tptp_lex(p);
-        n->left = a;
+        wff_tptp_lex(r);
+        r->type = 1;
+        a->type_node = wff_tptp_binary(r);
+        r->type = type;
+        if (!a->type_node) return NULL;
+        a->end = r->last;
+    } else if (k == WFF_T_ASSIGN || k == WFF_T_DEFINE || k == WFF_T_SUBTYPE || k == WFF_T_GENTZEN) {
+        if (k == WFF_T_DEFINE || k == WFF_T_SUBTYPE)
+            slot = wff_tptp_join(r, WFF_CALL, k == WFF_T_DEFINE ? "==" : "<<", a, &n);
+        else if ((n = wff_tptp_new(r, k == WFF_T_ASSIGN ? WFF_BINDING : WFF_SEQUENT))) {
+            n->left = a;
+            slot = &n->right;
+        }
+        wff_tptp_lex(r);
+        if (!slot || !(b = wff_tptp_binary(r))) return NULL;
+        *slot = b;
+        if (k == WFF_T_GENTZEN &&
+            (!(n->left = wff_tptp_side(r, a)) || !(n->right = wff_tptp_side(r, b))))
+            return NULL;
         n->start = a->start;
-        if (!(n->right = wff_tptp_expr(p, prec + !wff_tptp_right_assoc(t.kind)))) {
-            a = NULL;
-            break;
-        }
-        n->end = n->right->end;
+        n->end = r->last;
         a = n;
     }
-    --p->depth;
+    --r->depth;
     return a;
 }
-static inline int wff_tptp_label(wff_tptp_parser *p, wff_tptp_slice *out) {
-    if (p->token.kind != WFF_TPTP_NAME && p->token.kind != WFF_TPTP_QUOTED &&
-        p->token.kind != WFF_TPTP_NUMBER)
-        return wff_tptp_error_set(p, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_NAME);
-    *out = wff_tptp_slice_token(p->token);
-    wff_tptp_lex(p);
+/* A general term of an annotation, as text: everything up to the comma
+   or the closing bracket that ends it. */
+static inline wff_tptp_slice wff_tptp_skip(wff_tptp_reader *r) {
+    wff_tptp_slice s = {r->text, 0};
+    size_t open = 0;
+    for (; r->k != WFF_T_END && r->k != WFF_T_BAD; wff_tptp_lex(r)) {
+        int closing = r->k == ')' || r->k == ']' || r->k == '}';
+        if (r->k == '(' || r->k == '[' || r->k == '{')
+            ++open;
+        else if (!open && (closing || r->k == ','))
+            break;
+        else if (closing)
+            --open;
+    }
+    if (r->text == s.text)
+        wff_tptp_fail(r, WFF_TPTP_SYNTAX, "a term");
+    else
+        s.len = (size_t)(r->input + r->last - s.text);
+    return s;
+}
+/* The current token as text, if it is one of the name of a formula. */
+static inline int wff_tptp_label(wff_tptp_reader *r, wff_tptp_slice *out, const char *what) {
+    if (r->k != WFF_T_LOWER && r->k != WFF_T_QUOTED && r->k != WFF_T_INTEGER)
+        return wff_tptp_fail(r, WFF_TPTP_SYNTAX, what);
+    out->text = r->text;
+    out->len = r->len;
+    wff_tptp_lex(r);
     return 1;
 }
-/* Parse an unannotated formula, term or type expression.
-   If end is supplied, return the first unconsumed token; otherwise
-   require the entire input. The output node is NULL on failure. */
-static inline wff_tptp_error wff_tptp_parse(const char *input, size_t len, wff_tptp_node *arena,
-                                            size_t cap, wff_tptp_node **out, const char **end) {
-    wff_tptp_parser p = {
-        .input = input, .s = input, .limit = input + len, .arena = arena, .cap = cap};
-    wff_tptp_lex(&p);
-    wff_tptp_node *n = wff_tptp_expr(&p, 0);
-    if (n && !end && p.token.kind != WFF_TPTP_END) {
-        wff_tptp_error_set(&p, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_END);
-        n = NULL;
-    }
-    if (end) *end = n ? p.token.start : NULL;
-    *out = n;
-    return p.error;
-}
-/* Parse one annotated record. The returned diagnostic distinguishes success, EOF and errors.
-   if end is supplied it advances past the terminating dot (NULL on error).
-   Reuse the arena after consuming the record, or retain it to keep the AST.
-   len+1 nodes is a conservative capacity. Source/selection trees and
-   formula occupy the same arena. The input need not be NUL-terminated. */
-static inline wff_tptp_error wff_tptp_read(const char *input, size_t len, wff_tptp_node *arena,
-                                           size_t cap, wff_tptp_record *out, const char **end) {
-    wff_tptp_parser p = {
-        .input = input, .s = input, .limit = input + len, .arena = arena, .cap = cap};
-    wff_tptp_record r = {0};
-    wff_tptp_slice dialect;
-    if (end) *end = NULL;
-    wff_tptp_lex(&p);
-    if (p.token.kind == WFF_TPTP_END) {
-        if (end) *end = p.s;
-        return (wff_tptp_error){.kind = WFF_TPTP_EOF};
-    }
-    r.start = (size_t)(p.token.start - input);
-    if (!wff_tptp_label(&p, &dialect)) goto fail;
-    if (wff_tptp_is(dialect, "cnf"))
-        r.language = WFF_TPTP_CNF;
-    else if (wff_tptp_is(dialect, "fof"))
-        r.language = WFF_TPTP_FOF;
-    else if (wff_tptp_is(dialect, "tff"))
-        r.language = WFF_TPTP_TFF;
-    else if (wff_tptp_is(dialect, "thf"))
-        r.language = WFF_TPTP_THF;
-    else if (wff_tptp_is(dialect, "include"))
-        r.language = WFF_TPTP_INCLUDE;
-    else {
-        wff_tptp_error_set(&p, WFF_TPTP_ERR_DIALECT, WFF_TPTP_NAME);
-        p.error.offset = r.start;
-        goto fail;
-    }
-    if (!wff_tptp_expect(&p, WFF_TPTP_LPAR)) goto fail;
-    if (r.language == WFF_TPTP_INCLUDE) {
-        if (p.token.kind != WFF_TPTP_QUOTED) {
-            wff_tptp_error_set(&p, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_QUOTED);
-            goto fail;
+/* The inside of a record, after its opening parenthesis. first is where
+   its nodes start in the arena. */
+static inline int wff_tptp_body(wff_tptp_reader *r, wff_tptp_record *out, size_t first) {
+    wff_node *f, *b, *next, **tail = &out->selection;
+    if (out->language == WFF_TPTP_INCLUDE) {
+        int quoted = r->k == WFF_T_QUOTED;
+        if (!wff_tptp_label(r, &out->file, "a file name")) return 0;
+        out->file.text += quoted;
+        out->file.len -= 2 * (size_t)quoted;
+        if (!wff_tptp_take(r, ',')) return 1;
+        if (!wff_tptp_take(r, '*')) {
+            if (!wff_tptp_expect(r, '[', "'[' or '*'")) return 0;
+            do {
+                wff_tptp_slice name;
+                if (!(*tail = wff_tptp_name(r, r->text, r->len)) ||
+                    !wff_tptp_label(r, &name, "a name"))
+                    return 0;
+                tail = &(*tail)->next;
+            } while (wff_tptp_take(r, ','));
+            if (!wff_tptp_expect(r, ']', "']'")) return 0;
         }
-        r.file = wff_tptp_slice_token(p.token);
-        wff_tptp_lex(&p);
-        if (wff_tptp_take(&p, WFF_TPTP_COMMA)) {
-            if (!(r.selection = wff_tptp_expr(&p, 0))) goto fail;
-            if (r.selection->kind != WFF_TPTP_LIST) {
-                wff_tptp_error_set(&p, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_LBRACKET);
-                goto fail;
+        return !wff_tptp_take(r, ',') || wff_tptp_label(r, &out->space, "a name");
+    }
+    if (!wff_tptp_label(r, &out->name, "a name") || !wff_tptp_expect(r, ',', "','")) return 0;
+    if (r->k != WFF_T_LOWER) return wff_tptp_fail(r, WFF_TPTP_SYNTAX, "a role");
+    wff_tptp_label(r, &out->role, "a role");
+    if (wff_tptp_take(r, '-') && !(out->subrole = wff_tptp_skip(r)).len) return 0;
+    if (!wff_tptp_expect(r, ',', "','") || !(f = wff_tptp_formula(r))) return 0;
+    if (r->implicit) {
+        /* Now that the free variables are counted, each index is known:
+           it grows by the number of binders inside its own. Then these
+           go around the formula. */
+        size_t inside = 0;
+        wff_tptp_forget(r, r->implicit);
+        for (b = r->implicit; b; b = b->next)
+            b->index = inside++;
+        for (b = r->nodes + first; b < r->nodes + r->n; ++b)
+            if (b->kind == WFF_INDEX && b->right) {
+                b->index += b->right->index;
+                b->right = NULL;
+            }
+        for (b = r->implicit; b; b = next) {
+            next = b->next;
+            b->right = b->next = NULL;
+            b->index = 0;
+            b->left = f;
+            b->start = f->start;
+            b->end = f->end;
+            f = b;
+        }
+        r->implicit = NULL;
+    }
+    out->formula = f;
+    out->implicit = r->nimplicit;
+    if (wff_tptp_take(r, ',')) {
+        if (!(out->source = wff_tptp_skip(r)).len) return 0;
+        if (wff_tptp_take(r, ',') && !(out->info = wff_tptp_skip(r)).len) return 0;
+    }
+    return 1;
+}
+/* Read the next record into *out. Returns WFF_TPTP_OK, WFF_TPTP_END when
+   the input has no more, or what went wrong, with the details in
+   r->error: the reader then stays at that record and gives back its
+   nodes, so that after WFF_TPTP_ARENA the same call can be made again
+   with a larger arena. */
+static inline wff_tptp_status wff_tptp_next(wff_tptp_reader *r, wff_tptp_record *out) {
+    static const wff_tptp_record none;
+    size_t first = r->n, language = 0;
+    *out = none;
+    r->error.kind = WFF_TPTP_OK;
+    r->s = r->input + r->next;
+    r->scope = r->implicit = NULL;
+    r->nscope = r->nimplicit = 0;
+    r->depth = r->type = 0;
+    wff_tptp_lex(r);
+    if (r->k == WFF_T_END) return r->error.kind = WFF_TPTP_END;
+    out->start = (size_t)(r->text - r->input);
+    while (language < 7 && (r->k != WFF_T_LOWER || r->len != strlen(wff_tptp_languages[language]) ||
+                            memcmp(r->text, wff_tptp_languages[language], r->len)))
+        ++language;
+    r->language = out->language = (wff_tptp_language)language;
+    if (language == 7)
+        wff_tptp_fail(r, WFF_TPTP_SYNTAX, "thf, tff, tcf, fof, cnf, tpi or include");
+    else {
+        wff_tptp_lex(r);
+        if (wff_tptp_expect(r, '(', "'('") && wff_tptp_body(r, out, first) &&
+            wff_tptp_expect(r, ')', "')'") && r->k != '.')
+            wff_tptp_fail(r, WFF_TPTP_SYNTAX, "'.'");
+    }
+    if (r->error.kind != WFF_TPTP_OK) {
+        wff_tptp_forget(r, r->scope);
+        wff_tptp_forget(r, r->implicit);
+        r->n = first;
+        return r->error.kind;
+    }
+    out->end = r->next = (size_t)(r->text - r->input) + 1;
+    return WFF_TPTP_OK;
+}
+
+/* Writing. */
+
+/* How loosely a formula binds, from the forms that need parentheses
+   almost everywhere to those that never do. */
+enum {
+    WFF_TL_ANY,     /* c: t, a := b, a == b, a << b, [a] --> [b] */
+    WFF_TL_BINARY,  /* a & b, a => b, f @ a, t > u */
+    WFF_TL_UNIT,    /* a = b, a != b */
+    WFF_TL_PREUNIT, /* ~ a, ![X]: a, [.] a */
+    WFF_TL_ATOM
+};
+/* A variable in scope. It is written as a stem and a number, or as the
+   stem alone, and split so that two variables have the same name only
+   when both parts are the same. */
+typedef struct wff_tptp_scope {
+    const char *stem;
+    size_t len;
+    size_t number; /* one more than the number, or 0 without one */
+    const struct wff_tptp_scope *parent;
+} wff_tptp_scope;
+typedef struct {
+    FILE *out;
+    wff_tptp_language language;
+    int ok;
+} wff_tptp_writer;
+
+/* Name the variable of binder b under the scope parent: as the binder
+   does if that is an upper word that no variable around it has. Else
+   the variable keeps the word, or takes the first letter of a lower word
+   as a capital, or X, and gets a number that makes it new. */
+static inline void wff_tptp_bind(wff_tptp_scope *v, const wff_node *b,
+                                 const wff_tptp_scope *parent) {
+    static const char capitals[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const wff_tptp_scope *s;
+    size_t len = b->len, digits = 0, around = 0;
+    int word = len && wff_letter((unsigned char)b->text[0]);
+    for (size_t i = 0; word && i < len; ++i)
+        word = wff_tptp_word((unsigned char)b->text[i]);
+    /* X12 is X and 12, X007 is X00 and 7, X0 is X and 0. */
+    while (word && digits < len && wff_digit((unsigned char)b->text[len - digits - 1]))
+        ++digits;
+    while (digits > 1 && b->text[len - digits] == '0')
+        --digits;
+    v->parent = parent;
+    v->number = 0;
+    if (!word || b->text[0] >= 'a' || digits > 9) {
+        v->stem = &capitals[word ? (b->text[0] | 32) - 'a' : 'X' - 'A'];
+        v->len = 1;
+    } else {
+        v->stem = b->text;
+        v->len = len - digits;
+        for (size_t i = v->len; i < len; ++i)
+            v->number = v->number * 10 + (size_t)(b->text[i] - '0');
+        v->number += digits > 0;
+    }
+    for (;;) {
+        for (s = parent; s; s = s->parent)
+            if (s->len == v->len && s->number == v->number && !memcmp(s->stem, v->stem, v->len))
+                break;
+        if (!s) return;
+        /* Taken: number it, starting from how many variables are around. */
+        if (!around)
+            for (s = parent; s; s = s->parent)
+                ++around;
+        v->number = ++around;
+    }
+}
+static inline void wff_tptp_write_variable(FILE *out, const wff_tptp_scope *v) {
+    fwrite(v->stem, 1, v->len, out);
+    if (v->number) fprintf(out, "%zu", v->number - 1);
+}
+/* Whether a name is a number that the reader gives back as that name:
+   an integer or a real, without a sign and without leading zeros. */
+static inline int wff_tptp_numeric(const wff_node *n) {
+    const char *limit = n->text + n->len;
+    int k;
+    return n->kind == WFF_NAME && n->len && wff_digit((unsigned char)n->text[0]) &&
+           !(n->len > 1 && n->text[0] == '0' && wff_digit((unsigned char)n->text[1])) &&
+           wff_tptp_number(n->text, limit, &k) == limit && k != WFF_T_RATIONAL;
+}
+/* How a name is written: 0 as it is; 1 as it is, and never before
+   arguments in parentheses; 2 between parentheses; 3 between quotes. */
+static inline int wff_tptp_name_class(const wff_node *n) {
+    wff_tptp_reader r;
+    if (wff_tptp_head(n) == WFF_TPTP_TUPLE) return 0;
+    if (wff_tptp_numeric(n)) return 1;
+    r.input = r.s = n->text;
+    r.limit = n->text + n->len;
+    wff_tptp_lex(&r);
+    if (r.text != n->text || r.len != n->len) return 3;
+    switch (r.k) {
+    case WFF_T_LOWER:
+    case WFF_T_DOLLAR:
+    case WFF_T_QUOTED:
+    case WFF_T_DISTINCT:
+        return 0;
+    case WFF_T_COMBINATOR:
+        return 1;
+    case '&':
+    case '|':
+    case '=':
+    case '~':
+    case WFF_T_NE:
+    case WFF_T_IMPL:
+    case WFF_T_IF:
+    case WFF_T_IFF:
+    case WFF_T_XOR:
+    case WFF_T_NOR:
+    case WFF_T_NAND:
+    case WFF_T_SHORT:
+        return 2;
+    default:
+        return 3;
+    }
+}
+static inline int wff_tptp_named(const wff_node *n, const char *name) {
+    return n->kind == WFF_NAME && n->len == strlen(name) && !memcmp(n->text, name, n->len);
+}
+/* If n is a call written a == b, a << b, a > b, a * b or a + b, the
+   first character of its operator, else 0. */
+static inline int wff_tptp_infix(const wff_node *n) {
+    return n->kind == WFF_CALL && wff_tptp_head(n->left) == WFF_TPTP_INFIX && n->right &&
+                   n->right->next && !n->right->next->next
+               ? n->left->text[0]
+               : 0;
+}
+/* Whether n is an integer: such a name, without a type. */
+static inline int wff_tptp_digits(const wff_node *n) {
+    return wff_tptp_numeric(n) && !n->type_node &&
+           wff_digits(n->text, n->text + n->len) == n->text + n->len;
+}
+/* Whether n is an operator with two operands, not counting the DIV of
+   two integers, which is a rational number. */
+static inline int wff_tptp_chained(const wff_node *n) {
+    return n->kind >= WFF_AND && n->kind <= WFF_MOD &&
+           !(n->kind == WFF_DIV && wff_tptp_digits(n->right) &&
+             wff_tptp_digits(n->left->kind == WFF_NEG ? n->left->left : n->left));
+}
+/* How such an operator is written: its symbol between the operands, or
+   as a function when TPTP has no symbol for it; how loosely it then
+   binds, and what its operands must at least be. */
+typedef struct {
+    const char *text;
+    int function, level, left, right;
+} wff_tptp_op;
+static inline wff_tptp_op wff_tptp_operator(const wff_node *n, int type) {
+    static const char *const functions[] = {"$less",       "$lesseq",  "$greater",
+                                            "$greatereq",  "$sum",     "$difference",
+                                            "$product",    "$quotient", "$remainder_e"};
+    wff_tptp_op op = {NULL, 0, WFF_TL_BINARY, WFF_TL_UNIT, WFF_TL_UNIT};
+    wff_kind k = n->kind;
+    if (k == WFF_AND || k == WFF_OR) {
+        op.text = k == WFF_AND ? "&" : "|";
+        if (n->left->kind == k) op.left = WFF_TL_BINARY;
+    } else if (k == WFF_XOR || k == WFF_IFF || (k == WFF_IMPL && !type))
+        op.text = k == WFF_XOR ? "<~>" : k == WFF_IFF ? "<=>" : "=>";
+    else if (k == WFF_EQ || k == WFF_NE) {
+        op.text = k == WFF_EQ ? "=" : "!=";
+        op.level = WFF_TL_UNIT;
+        op.left = op.right = WFF_TL_ATOM;
+    } else if (type && (k == WFF_IMPL || k == WFF_ADD || k == WFF_MUL)) {
+        /* t > u > v nests to the right, the other two to the left. */
+        op.text = k == WFF_IMPL ? ">" : k == WFF_ADD ? "+" : "*";
+        op.left = k != WFF_IMPL && n->left->kind == k ? WFF_TL_BINARY : WFF_TL_ATOM;
+        op.right = k == WFF_IMPL && n->right->kind == k ? WFF_TL_BINARY : WFF_TL_ATOM;
+    } else {
+        op.text = functions[k - WFF_LT];
+        op.function = 1;
+        op.level = WFF_TL_ATOM;
+        op.left = op.right = WFF_TL_ANY;
+    }
+    return op;
+}
+static inline void wff_tptp_write(wff_tptp_writer *w, const wff_node *n, int min,
+                                  const wff_tptp_scope *scope, int type);
+/* The operators and right operands of the len nodes of a chain, from top
+   down its left operands, innermost first. Halving the chain keeps the
+   stack shallow however long it is. min is what top must at least be. */
+static inline void wff_tptp_write_chain(wff_tptp_writer *w, const wff_node *top, size_t len,
+                                        int min, const wff_tptp_scope *scope, int type) {
+    wff_tptp_op op;
+    while (len > 1) {
+        const wff_node *mid = top, *above = top;
+        size_t half = len / 2;
+        for (size_t i = 0; i < half; ++i) {
+            above = mid;
+            mid = mid->left;
+        }
+        wff_tptp_write_chain(w, mid, len - half, wff_tptp_operator(above, type).left, scope, type);
+        len = half;
+    }
+    op = wff_tptp_operator(top, type);
+    if (op.function)
+        fputs(", ", w->out);
+    else
+        fprintf(w->out, " %s ", op.text);
+    wff_tptp_write(w, top->right, op.right, scope, type);
+    if (op.function) fputc(')', w->out);
+    if (op.level < min) fputc(')', w->out);
+}
+/* At most count nodes of a list, between commas. */
+static inline void wff_tptp_write_list(wff_tptp_writer *w, const wff_node *a, size_t count,
+                                       const wff_tptp_scope *scope, int type) {
+    for (; a && count; a = a->next, --count) {
+        wff_tptp_write(w, a, WFF_TL_ANY, scope, type);
+        if (a->next && count > 1) fputs(", ", w->out);
+    }
+}
+/* The variables of a quantifier, then its body. Those of one list share
+   a frame, sixteen at a time, so that a long list takes little stack. */
+static inline void wff_tptp_write_binders(wff_tptp_writer *w, const wff_node *n,
+                                          const wff_tptp_scope *scope, int type, int first) {
+    wff_tptp_scope block[16];
+    for (size_t i = 0;; n = n->left) {
+        wff_tptp_bind(&block[i], n, scope);
+        fputs(first ? "[" : ", ", w->out);
+        wff_tptp_write_variable(w->out, &block[i]);
+        if (n->type_node) {
+            fputs(": ", w->out);
+            wff_tptp_write(w, n->type_node, WFF_TL_BINARY, scope, 1);
+        }
+        scope = &block[i++];
+        first = 0;
+        if (n->left->kind != n->kind) break;
+        if (i == sizeof block / sizeof *block) {
+            wff_tptp_write_binders(w, n->left, scope, type, 0);
+            return;
+        }
+    }
+    fputs("]: ", w->out);
+    wff_tptp_write(w, n->left, w->language == WFF_TPTP_TCF ? WFF_TL_BINARY : WFF_TL_UNIT, scope,
+                   type);
+}
+/* Write n where something that binds at least as tightly as min must
+   stand, under the variables of scope. type: n is a type. */
+static inline void wff_tptp_write(wff_tptp_writer *w, const wff_node *n, int min,
+                                  const wff_tptp_scope *scope, int type) {
+    FILE *out = w->out;
+    const wff_node *a = n, *head = n->left;
+    const wff_tptp_scope *v = scope;
+    wff_tptp_form form = WFF_TPTP_APPLY;
+    size_t count = 0, functional = 0, i;
+    int level = WFF_TL_ATOM, thf = w->language == WFF_TPTP_THF, c;
+    if (wff_tptp_chained(n)) {
+        /* The chain of left operands opens here and closes above. */
+        int m = min;
+        for (; wff_tptp_chained(a); a = a->left, ++count) {
+            wff_tptp_op op = wff_tptp_operator(a, type);
+            if (op.level < m) fputc('(', out);
+            if (op.function) fprintf(out, "%s(", op.text);
+            m = op.left;
+        }
+        wff_tptp_write(w, a, m, scope, type);
+        wff_tptp_write_chain(w, n, count, min, scope, type);
+        return;
+    }
+    switch (n->kind) {
+    case WFF_NAME:
+        if (n->type_node) level = WFF_TL_ANY;
+        break;
+    case WFF_BINDING:
+    case WFF_SEQUENT:
+        level = WFF_TL_ANY;
+        break;
+    case WFF_NOT:
+        level = WFF_TL_PREUNIT;
+        break;
+    case WFF_FORALL:
+    case WFF_EXISTS:
+    case WFF_EPSILON:
+    case WFF_LAMBDA:
+        level = w->language == WFF_TPTP_TCF ? WFF_TL_BINARY : WFF_TL_PREUNIT;
+        break;
+    case WFF_CALL:
+        for (a = n->right; a; a = a->next)
+            ++count;
+        form = wff_tptp_head(head);
+        if (form != WFF_TPTP_APPLY && form != WFF_TPTP_TUPLE &&
+            count != (form == WFF_TPTP_INFIX ? 2 : 1))
+            form = WFF_TPTP_APPLY; /* not a tree of the reader: its head will go between quotes */
+        else if (form == WFF_TPTP_INFIX)
+            level = head->text[0] == '=' || head->text[0] == '<' ? WFF_TL_ANY : WFF_TL_BINARY;
+        else if (form == WFF_TPTP_PREFIX)
+            level = WFF_TL_PREUNIT;
+        if (form == WFF_TPTP_APPLY) {
+            /* f(a, b) where the language has it, and for the functions
+               that are written so everywhere. */
+            if (head->kind == WFF_CONTEXT)
+                functional = thf ? 0 : count;
+            else if (head->kind == WFF_NAME && !head->type_node && wff_tptp_name_class(head) % 3 == 0)
+                functional = !thf || wff_tptp_named(head, "$distinct")                     ? count
+                             : wff_tptp_named(head, "$let") || wff_tptp_named(head, "$ite") ? 3
+                                                                                            : 0;
+            if (functional > count) functional = count;
+            if (functional < count) level = WFF_TL_BINARY;
+        }
+        break;
+    default:
+        break;
+    }
+    if (level < min) fputc('(', out);
+    switch (n->kind) {
+    case WFF_NAME:
+        c = wff_tptp_name_class(n);
+        if (c == 2) fputc('(', out);
+        if (c == 3) fputc('\'', out);
+        for (i = 0; i < n->len; ++i) {
+            if (c == 3 && (n->text[i] == '\'' || n->text[i] == '\\')) fputc('\\', out);
+            fputc(n->text[i], out);
+        }
+        if (c >= 2) fputc(c == 2 ? ')' : '\'', out);
+        if (n->type_node) {
+            fputs(": ", out);
+            wff_tptp_write(w, n->type_node, WFF_TL_BINARY, scope, 1);
+        }
+        break;
+    case WFF_INDEX:
+        /* A variable that nothing here binds is free. */
+        for (i = n->index; v && i; --i)
+            v = v->parent;
+        if (n->text)
+            fprintf(out, "Free_%.*s", (int)n->len, n->text);
+        else if (v)
+            wff_tptp_write_variable(out, v);
+        else
+            fprintf(out, "Free_%zu", i);
+        break;
+    case WFF_NOT:
+        fputc('~', out);
+        wff_tptp_write(w, n->left, WFF_TL_PREUNIT, scope, type);
+        break;
+    case WFF_NEG:
+        if (wff_tptp_numeric(n->left) && !n->left->type_node)
+            fprintf(out, "-%.*s", (int)n->left->len, n->left->text);
+        else {
+            fputs("$uminus(", out);
+            wff_tptp_write(w, n->left, WFF_TL_ANY, scope, type);
+            fputc(')', out);
+        }
+        break;
+    case WFF_DIV:
+        wff_tptp_write(w, n->left, WFF_TL_ATOM, scope, type);
+        fprintf(out, "/%.*s", (int)n->right->len, n->right->text);
+        break;
+    case WFF_FORALL:
+    case WFF_EXISTS:
+    case WFF_EPSILON:
+    case WFF_LAMBDA:
+        fputs(n->kind == WFF_FORALL   ? type ? "!>" : "!"
+              : n->kind == WFF_EXISTS ? type ? "?*" : "?"
+              : n->kind == WFF_LAMBDA ? "^"
+                                      : "@+",
+              out);
+        wff_tptp_write_binders(w, n, scope, type, 1);
+        break;
+    case WFF_BINDING:
+        wff_tptp_write(w, n->left, WFF_TL_BINARY, scope, type);
+        fputs(" := ", out);
+        wff_tptp_write(w, n->right, WFF_TL_BINARY, scope, type);
+        break;
+    case WFF_SEQUENT:
+        for (a = n->left; a; a = a == n->left ? n->right : NULL) {
+            fputc('[', out);
+            wff_tptp_write_list(w, a->kind == WFF_CONTEXT ? a->left : a,
+                                a->kind == WFF_CONTEXT ? SIZE_MAX : 1, scope, type);
+            fputs(a == n->left ? "] --> " : "]", out);
+        }
+        break;
+    case WFF_CONTEXT:
+        fputc('{', out);
+        wff_tptp_write_list(w, n->left, SIZE_MAX, scope, type);
+        fputc('}', out);
+        break;
+    case WFF_CALL:
+        a = n->right;
+        if (form == WFF_TPTP_TUPLE) {
+            fputc('[', out);
+            wff_tptp_write_list(w, a, SIZE_MAX, scope, type);
+            fputc(']', out);
+        } else if (form == WFF_TPTP_HASH) {
+            fputc('#', out);
+            wff_tptp_write(w, a, WFF_TL_ATOM, scope, type);
+        } else if (form == WFF_TPTP_PREFIX) {
+            fprintf(out, "%.*s ", (int)head->len, head->text);
+            wff_tptp_write(w, a, WFF_TL_PREUNIT, scope, type);
+        } else if (form == WFF_TPTP_INFIX) {
+            /* a > b > c nests to the right, a * b * c to the left, and
+               the operands of == and << are whole formulas. */
+            int c = head->text[0], operand = c == '=' || c == '<' ? WFF_TL_BINARY : WFF_TL_ATOM;
+            wff_tptp_write(w, a, c != '>' && wff_tptp_infix(a) == c ? WFF_TL_BINARY : operand,
+                           scope, type);
+            fprintf(out, " %.*s ", (int)head->len, head->text);
+            wff_tptp_write(w, a->next,
+                           c == '>' && wff_tptp_infix(a->next) == c ? WFF_TL_BINARY : operand, scope,
+                           type);
+        } else {
+            wff_tptp_write(w, head, WFF_TL_ATOM, scope, type);
+            if (functional) {
+                fputs(head->kind == WFF_CONTEXT ? " @ (" : "(", out);
+                wff_tptp_write_list(w, a, functional, scope, type);
+                fputc(')', out);
+                for (i = 0; i < functional; ++i)
+                    a = a->next;
+            }
+            for (; a; a = a->next) {
+                fputs(" @ ", out);
+                wff_tptp_write(w, a, WFF_TL_ATOM, scope, type);
             }
         }
+        break;
+    default:
+        w->ok = 0;
+    }
+    if (level < min) fputc(')', out);
+}
+/* A formula under its first implicit binders, which are not written:
+   their variables are free in the text. */
+static inline void wff_tptp_write_open(wff_tptp_writer *w, const wff_node *f, size_t implicit,
+                                       const wff_tptp_scope *scope) {
+    wff_tptp_scope block[16];
+    size_t i = 0;
+    for (; implicit && f->kind == WFF_FORALL && i < sizeof block / sizeof *block; f = f->left) {
+        wff_tptp_bind(&block[i], f, scope);
+        scope = &block[i++];
+        --implicit;
+    }
+    if (implicit && f->kind == WFF_FORALL)
+        wff_tptp_write_open(w, f, implicit, scope);
+    else
+        wff_tptp_write(w, f, WFF_TL_ANY, scope, 0);
+}
+/* Write n in TPTP syntax. The language says how to apply: THF writes
+   f @ a, the others f(a). Operators that TPTP has no symbol for become
+   its functions, as a + b is $sum(a, b), a name that TPTP could not read
+   goes between quotes, and a variable takes the name of its binder,
+   changed if need be to an upper word that is free there. Returns 0 if n
+   has a substitution, which TPTP cannot say and which is left out. */
+static inline int wff_tptp_print(FILE *out, const wff_node *n, wff_tptp_language language) {
+    wff_tptp_writer w = {out, language, 1};
+    wff_tptp_write(&w, n, WFF_TL_ANY, NULL, 0);
+    return w.ok;
+}
+static inline void wff_tptp_put(FILE *out, const char *before, wff_tptp_slice s) {
+    fputs(before, out);
+    fwrite(s.text, 1, s.len, out);
+}
+/* Write a record, without a newline. What wff_tptp_next read comes out
+   as text that it reads as the same record, laid out anew. One case
+   differs: a <= b is written b => a, and free variables that first occur
+   there in another order get their binders in that order. Returns 0 as
+   wff_tptp_print does. */
+static inline int wff_tptp_print_record(FILE *out, const wff_tptp_record *rec) {
+    wff_tptp_writer w = {out, rec->language, 1};
+    fprintf(out, "%s(", wff_tptp_languages[rec->language]);
+    if (rec->language == WFF_TPTP_INCLUDE) {
+        wff_tptp_put(out, "'", rec->file);
+        fputc('\'', out);
+        if (rec->selection || rec->space.len) fputs(rec->selection ? ", [" : ", *", out);
+        for (const wff_node *a = rec->selection; a; a = a->next)
+            fprintf(out, "%.*s%s", (int)a->len, a->text, a->next ? ", " : "]");
+        if (rec->space.len) wff_tptp_put(out, ", ", rec->space);
     } else {
-        if (!wff_tptp_label(&p, &r.name) || !wff_tptp_expect(&p, WFF_TPTP_COMMA)) goto fail;
-        if (p.token.kind != WFF_TPTP_NAME) {
-            wff_tptp_error_set(&p, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_NAME);
-            goto fail;
-        }
-        r.role = wff_tptp_slice_token(p.token);
-        wff_tptp_lex(&p);
-        if (wff_tptp_take(&p, WFF_TPTP_MINUS) && !(r.role_detail = wff_tptp_expr(&p, 0))) goto fail;
-        if (!wff_tptp_expect(&p, WFF_TPTP_COMMA) || !(r.formula = wff_tptp_expr(&p, 0))) goto fail;
-        if (wff_tptp_take(&p, WFF_TPTP_COMMA)) {
-            if (!(r.source = wff_tptp_expr(&p, 0))) goto fail;
-            if (wff_tptp_take(&p, WFF_TPTP_COMMA) && !(r.information = wff_tptp_expr(&p, 0)))
-                goto fail;
-        }
+        wff_tptp_put(out, "", rec->name);
+        wff_tptp_put(out, ", ", rec->role);
+        if (rec->subrole.len) wff_tptp_put(out, "-", rec->subrole);
+        fputs(", ", out);
+        wff_tptp_write_open(&w, rec->formula, rec->implicit, NULL);
+        if (rec->source.len) wff_tptp_put(out, ", ", rec->source);
+        if (rec->info.len) wff_tptp_put(out, ", ", rec->info);
     }
-    if (!wff_tptp_expect(&p, WFF_TPTP_RPAR)) goto fail;
-    if (p.token.kind != WFF_TPTP_DOT) {
-        wff_tptp_error_set(&p, WFF_TPTP_ERR_EXPECTED, WFF_TPTP_DOT);
-        goto fail;
-    }
-    r.end = (size_t)(p.token.end - input);
-    *out = r;
-    if (end) *end = input + r.end;
-fail:
-    return p.error;
+    fputs(").", out);
+    return w.ok;
 }
 
 #endif
