@@ -285,7 +285,8 @@ static N *epsilon(C *n, size_t d, const void *ctx) {
 }
 
 /* First-order syntactic unification over the applicative term algebra.
- * All free names are variables; indices and constructors are rigid.
+ * All free names are variables, except the numbers; indices and
+ * constructors are rigid.
  * Worklists, not recursive unification calls. */
 typedef struct rule {
     C *var, *value;

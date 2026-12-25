@@ -125,8 +125,9 @@ other, and so are numbers: `0`, `12` and `2e10` are words, `0 x` is
 `wffdimacs.h` and the LaTeX and Typst printers take `⊤`, `true`, `top`
 and `$true` for truth, and `⊥`, `false`, `bot` and `$false` for
 falsity. The `type` and `unify` commands of the tool take a name made of
-digits for a number, and `wfftptp.h` reads a number of TPTP as the name
-it is written with, `1.5E3` included.
+digits for a number. `wfftptp.h` reads a number of TPTP as a name too:
+`12` and `1.5E3` are the names so written, `-12` is the negation of the
+name `12`, and `3/4` the division of the names `3` and `4`.
 
 `let x = value in body` is shorthand for `(lambda x. body)(value)`.
 The name `x` is bound in `body` only. Use `let x : T = value in body`
